@@ -9,6 +9,7 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | --- | --- |
 | `provision-device.sh` | A device's token, `helios.toml`, provisioning record and registration |
 | `register-device.sh` | Registration with the bootstrap service (SigV4), also on its own to retry |
+| `update-device-token.sh` | Re-provisioning: the new token's PIN and challenge key on an existing record |
 | `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
 | `prepare-board.sh` | Puts a board's staged files on a flashed Armbian SD card |
 | `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service |
@@ -119,6 +120,66 @@ stream daemon and rtmp-ingest start if `helios.toml` enables them.
 first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
 so the Pi needs its own path in `prepare-board.sh`: cloud-init configuration on the boot
 partition that creates the user and runs the same `helios-firstboot`.
+
+## Re-provisioning a board remotely
+
+For a board whose token is lost or damaged (SoftHSM: "Token integrity check failed", Helios:
+`no token with label "helios"`), or whose key must be replaced. The board keeps its thing name
+and device ID, so its shadows, streams, Wi-Fi networks and config stay as they are; only the
+token is new. Done for the Orange Pi on 2026-11-22. Needs SSH and sudo on the board, and
+helios-cloud with SetDevicePin and PutChallengeKey (helios-cloud #22).
+
+1. **Look up the board**: its thing name and device ID, from the old record's
+   `registered-device.json` or `heliosctl devices get <thing>`.
+2. **Build the new token** in tmpfs on this computer, for the same thing, without registering.
+   This creates a new certificate attached to the thing and the device policy, and a new
+   challenge key. Use a new record directory: the old one keeps the board's `user-password`.
+
+   ```sh
+   STAGE=$(mktemp -d /dev/shm/helios-stage.XXXXXXXX); chmod 0700 "$STAGE"
+   AWS_PROFILE=helios-provisioning ./provision-device.sh --target board --stage "$STAGE" \
+       --role transcoder --mac <a board MAC> --thing-name t-... \
+       --out provisioned/t-...-reprovisioned-$(date +%F) \
+       --helios ../helios/target/release/helios --no-register
+   ```
+
+   `--mac` only fills in the record's RegisterDevice body, which isn't used. The stage holds the
+   only copy of the new device key until step 4: if this computer reboots, start again (and
+   deactivate the certificate that run made).
+3. **Point the record at the new token**, before the board sees it (the board fetches its PIN at
+   bootstrap; the old PIN on the new token spends a PIN try and stops Helios):
+
+   ```sh
+   AWS_PROFILE=helios-provisioning ./update-device-token.sh provisioned/t-...-reprovisioned-<date> d-...
+   ```
+
+4. **Swap the token on the board.** Copy it into the board's tmpfs, then, on the board, stop
+   Helios, move the old token aside (with `tokens.new` and `tokens.old`, which a board with
+   `identity.token_copy = "tmpfs"` keeps: a fallback to one of them would bring the old identity
+   back), install the new one and start Helios. `helios.toml` is left alone.
+
+   ```sh
+   tar -C "$STAGE" -cf - tokens | ssh <you>@<board> \
+       'umask 077; mkdir -m 700 /dev/shm/helios-new-token && tar -C /dev/shm/helios-new-token -xf -'
+   ssh <you>@<board>
+   sudo systemctl stop helios
+   T=/var/lib/helios/softhsm/tokens; D=$(date +%F)
+   for d in "$T" "$T.new" "$T.old"; do [ ! -e "$d" ] || sudo mv "$d" "$d.broken-$D"; done
+   sudo cp -r /dev/shm/helios-new-token/tokens "$T"
+   sudo chown -R helios:helios "$T"
+   sudo find "$T" -type d -exec chmod 700 {} +; sudo find "$T" -type f -exec chmod 600 {} +
+   sync; sudo systemctl start helios
+   journalctl -fu helios     # "bootstrapped", "identity ready", "MQTT connected"
+   rm -rf /dev/shm/helios-new-token
+   ```
+
+5. **Finish**: delete the stage (`rm -rf "$STAGE"`); check from the cloud with `heliosctl devices
+   get t-...`; deactivate the old certificate (`aws iot update-certificate --certificate-id <id>
+   --new-status INACTIVE`: the provisioning role can't, so the owner does). Keep the moved-aside
+   token until you're sure it isn't needed, then delete it.
+
+Helios creates a new `helios-secrets` key on the new token, so values sealed to the old one (a
+Wi-Fi passphrase in flight) can't be opened: set them again.
 
 ## The scanner's USB drive
 
