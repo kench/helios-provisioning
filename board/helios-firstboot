@@ -9,9 +9,10 @@
 #   tokens/, helios.toml, amazon-root-cas.pem   the device's SoftHSM2 token and config
 #
 # On an RK3588 board it also adds helios-packages' rk3588 component (helios-ffmpeg-rk3588,
-# helios-gst-rockchip-rk3588). It installs nginx with the RTMP module, nftables and the adaptive
-# bitrate encoders (helios-belacoder, helios-ceracoder), disables the stock nginx.service, loads
-# Helios's firewall, and starts the stream daemon and rtmp-ingest if helios.toml enables them.
+# helios-gst-rockchip-rk3588). It installs nginx with the RTMP module, nftables, the adaptive
+# bitrate encoders (helios-belacoder, helios-ceracoder) and iw (for checking Wi-Fi by hand),
+# disables the stock nginx.service, loads Helios's firewall, and starts the stream daemon and
+# rtmp-ingest if helios.toml enables them.
 #
 # Each step can run again, so the service just retries on failure. At the end Helios runs, the
 # staging directory (which holds the device key) is shredded, and this service is disabled.
@@ -45,9 +46,10 @@ SOURCES
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 # nginx and its RTMP module for rtmp-ingest (helios-rtmp.service), nftables for Helios's firewall,
-# and the GStreamer encoders for adaptive bitrate (a profile's encoder = belacoder / ceracoder).
+# the GStreamer encoders for adaptive bitrate (a profile's encoder = belacoder / ceracoder), and
+# iw to check the Wi-Fi adapter by hand (iw dev <if> scan). Helios itself doesn't use iw.
 apt-get install -y helios helios-srtla-send unattended-upgrades nginx libnginx-mod-rtmp \
-    nftables helios-belacoder helios-ceracoder "${board_packages[@]}"
+    nftables helios-belacoder helios-ceracoder iw "${board_packages[@]}"
 # rtmp-ingest runs its own nginx (helios-rtmp.service); the stock one would only serve the
 # default page on port 80, as root. Disabled rather than masked, so it can come back if needed.
 systemctl disable --now nginx.service
