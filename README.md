@@ -1,4 +1,126 @@
 # helios-provisioning
 
-Provisioning for Helios devices: their identity, their registration with the bootstrap service,
-and the SD cards and USB drive they first boot from. CC0-1.0 (`LICENSE`).
+Provisioning for Helios devices: their identity (a SoftHSM2 token with the device key and
+certificate), their registration with the bootstrap service, and the media they first boot
+from: the PROXmobil3 scanner's USB drive and the Debian boards' SD cards. Everything runs on a
+separate computer, never on the device. CC0-1.0 (`LICENSE`).
+
+| Path | What |
+| --- | --- |
+| `provision-device.sh` | A device's token, `helios.toml`, provisioning record and registration |
+| `register-device.sh` | Registration with the bootstrap service (SigV4), also on its own to retry |
+| `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
+| `prepare-board.sh` | Puts a board's staged files on a flashed Armbian SD card |
+| `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service |
+| `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
+| `keys/` | The public keys of the Helios APT repository's two suites (`prepare-board.sh` checks their fingerprints) |
+
+**Never in git** (`.gitignore`, and CI refuses them): provisioning records (`provisioned/`, which
+hold SO PINs, user passwords and certificates), tokens, private keys, the licensed Roobert TW
+Bold font, the scanner's diagnostic dumps, vendor software, and downloaded packages such as an
+unpacked `pkcs11-provider/`.
+
+## Devices (provisioning on a separate computer)
+
+Helios devices are provisioned on this computer (LLD 1, section 4.9, decided 2026-11-20):
+`provision-device.sh` makes the SoftHSM2 token with the device key and certificate, the
+challenge key, `helios.toml` and the provisioning record, and registers the device with the
+bootstrap service. It writes the result for one of two targets:
+
+- `--target scanner`: the PROXmobil3's USB drive. `provision-scanner.sh` is a shortcut for this,
+  with the same options as before.
+- `--target board`: a staging directory for a Debian board (relay or transcoder), which
+  `prepare-board.sh` puts on the board's SD card (below).
+
+Run `./provision-device.sh --help` for the options.
+
+```sh
+aws login                                   # as the helios-provisioner IAM user
+AWS_PROFILE=helios-provisioning ./provision-scanner.sh --drive /media/$USER/MP_SD \
+    --mac <the scanner's MAC> --helios ../helios/target/release/helios
+```
+
+The `helios-provisioning` profile in `~/.aws/config` assumes the role of that name
+(helios-cloud, `Provisioning` stack). That role can only create AWS IoT things and certificates,
+attach them, and call `RegisterDevice` and `GetDevice` on the bootstrap admin API.
+
+- Needs `softhsm2` (2.6.1), `opensc`, `openssl` 3 with `pkcs11-provider`, `python3`, `curl`
+  7.75 or later (`--aws-sigv4`), the AWS CLI, and an x86-64 `helios` (`cargo build --release`).
+- `pkcs11-provider` without root: `apt download pkcs11-provider`, `dpkg-deb -x` it, and pass
+  `--pkcs11-provider <dir>/usr/lib/x86_64-linux-gnu/ossl-modules/pkcs11.so`. A copy unpacked
+  that way can live in `pkcs11-provider/` here (Debian 1.0-3), which git ignores.
+- `--test-certificate` uses a throwaway local CA instead of AWS IoT, for testing the flow.
+- At the end it registers the device with the bootstrap service (`register-device.sh`, which
+  signs `RegisterDevice` with SigV4), and `helios.toml` points `bootstrap.url` at the same
+  service (`--bootstrap-url`, default the HeliosCloud stack's `BootstrapUrl`). After a successful
+  registration the record's `pin` file is deleted: the service holds the PIN. If registration
+  fails, the record keeps it; retry with
+  `AWS_PROFILE=helios-provisioning ./register-device.sh provisioned/<thing>`. `--no-register`
+  skips the step.
+- The `helios.toml` it writes also turns on the display module (`[modules.display]`, US Pacific
+  time, the drive's Roobert TW Bold for bold text; LLD 9), so re-provisioning keeps the scanner's
+  screen, and the usb module (`[modules.usb]`, LLD 5). The scanner's Helios must be built with
+  `--features module-display,module-usb`. Boards get `[modules.usb]` too; their package from the
+  APT repository is built with `module-usb`.
+- The record directory (`./provisioned/<thing>/`) keeps the SO PIN, the certificate, the
+  challenge public key and `registered-device.json`. Keep it private.
+
+Two pkcs11-provider 1.0 quirks the script works around: with SoftHSM2 it crashes at exit
+unless configured with `pkcs11-module-quirks = no-deinit`, and it misreads PINs longer than
+24 characters from a `pin-source` file, so the user PIN is 24 hex characters (96 bits).
+
+Tested 2026-11-20 with `--test-certificate`: the resulting token passed
+`helios provision verify` on the scanner. Run against AWS on 2026-11-21, before registration
+existed: Helios got AWS credentials with the token on this computer and on the scanner (that
+test identity was then deleted).
+
+## Debian boards (Orange Pi 5 Plus; Raspberry Pi 5 to come)
+
+Decided 2026-11-21: boards are provisioned on this computer like the scanner, the stock Armbian
+image is flashed and then edited, and the operator logs in as a named sudo user with an SSH key.
+
+1. Flash Armbian to the SD card and mount its root partition (for example `/media/$USER/armbi_root`).
+2. Prepare it (Helios must already be published to the APT repository):
+
+   ```sh
+   AWS_PROFILE=helios-provisioning ./prepare-board.sh --rootfs /media/$USER/armbi_root \
+       --role transcoder --mac <board's Ethernet MAC> --user <your login> \
+       --helios ../helios/target/release/helios
+   ```
+
+   It provisions the board (token staged in tmpfs), checks the APT key's fingerprint, and
+   writes with sudo: Armbian's first-boot presets (`/root/.not_logged_in_yet`: your user with a
+   random password, kept only in the record as `user-password` for sudo, a throwaway root
+   password, `en_US.UTF-8`, US Pacific time), `/root/provisioning.sh`, the staged files in
+   `/root/helios-provision` (0700), and `helios-firstboot` with its service. Your SSH key comes
+   from `--ssh-key`, or the first ED25519 key in ssh-agent.
+3. Unmount, boot the board on Ethernet, and follow it with
+   `ssh <you>@<board> journalctl -fu helios-firstboot`.
+
+At first boot Armbian creates the user from the presets and runs `provisioning.sh`, which
+removes the presets and starts `helios-firstboot.service`. That retries every minute until it
+has: added the Helios APT repository's two suites, each `signed-by` its own staged key (`stable`
+for Helios, `trixie` for kench/helios-packages; `prepare-board.sh` checks both fingerprints) and
+installed `helios`, `helios-srtla-send` (relay and transcoder) and `unattended-upgrades` (daily,
+for both suites); installed the token in `/var/lib/helios/softhsm/tokens`
+(`helios`, 0700), `/etc/helios/helios.toml`, the CAs and `softhsm2.conf`; made SSH key-only with
+no root login and locked root's password; set the hostname (default: the thing name); started
+`helios.service`; and shredded the staged files. The board's MAC addresses are needed for the
+bootstrap registration: read them from the board's label, or boot the stock image once and run
+`ip link`.
+
+On an RK3588 board (from the device tree) first boot also adds helios-packages' `rk3588`
+component and installs `helios-ffmpeg-rk3588` and `helios-gst-rockchip-rk3588`; every board gets
+nginx with the RTMP module, nftables and the adaptive bitrate encoders (`helios-belacoder`,
+`helios-ceracoder`), and the stream daemon and rtmp-ingest start if `helios.toml` enables them.
+
+**Raspberry Pi 5 (to come):** Raspberry Pi OS initializes with cloud-init rather than Armbian's
+first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
+so the Pi needs its own path in `prepare-board.sh`: cloud-init configuration on the boot
+partition that creates the user and runs the same `helios-firstboot`.
+
+## The scanner's USB drive
+
+`scanner/README.md` describes the drive's layout and `autorun.sh`. The drive also holds files that
+never come here: the built Helios, SoftHSM2 and BusyBox `ntpd`, `overlay.ko`, the token, SSH host
+and authorized keys, and the Roobert font.

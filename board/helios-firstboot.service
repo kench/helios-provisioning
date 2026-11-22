@@ -1,0 +1,16 @@
+# Installed by prepare-board.sh: sets up Helios on a Debian board's first boot, retrying until
+# it's done (for example while the network or the Helios APT repository can't be reached).
+[Unit]
+Description=Helios first-boot setup
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/root/helios-provision
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/helios-firstboot
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
