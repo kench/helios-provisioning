@@ -1,0 +1,15 @@
+# Provisioning records: SO PINs, user passwords, certificates, registration responses.
+/provisioned/
+# Tokens and keys, wherever they are staged.
+tokens/
+*.key
+*.pem
+!keys/*.asc
+# The scanner drive's built files, SSH keys, licensed font and diagnostic dumps.
+/scanner/helios/
+*.ttf
+*.otf
+helios-diag*.txt
+# Downloaded packages (pkcs11-provider, unpacked with dpkg-deb).
+/pkcs11-provider/
+*.deb

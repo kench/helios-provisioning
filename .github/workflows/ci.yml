@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-commits:
+    name: Conventional Commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the PR title and commits
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          echo "Title:"
+          printf '%s\n' "$TITLE" | sh .github/scripts/check-conventional-commit.sh
+          echo "Commits:"
+          git log --no-merges --format=%s "$BASE_SHA..$HEAD_SHA" \
+            | sh .github/scripts/check-conventional-commit.sh
+
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Shellcheck
+        run: |
+          set -eu
+          scripts=$(git ls-files '*.sh' board/helios-firstboot)
+          echo "$scripts"
+          shellcheck -x --severity=style $scripts
+
+  secrets:
+    name: No secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      # Provisioning records, tokens, keys, fonts and packages never belong here (AGENTS.md).
+      - name: Refuse private material
+        run: |
+          set -eu
+          status=0
+          bad_paths=$(git ls-files | grep -E '(^|/)(provisioned|tokens|pkcs11-provider)/|\.(pem|key|p12|pfx|ttf|otf|deb)$|(^|/)(pin|so-pin|user-password)$|helios-diag' || true)
+          if [ -n "$bad_paths" ]; then
+            echo "::error::files that never belong in this repository:"; echo "$bad_paths"; status=1
+          fi
+          if git grep -nE -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----|-----BEGIN OPENSSH PRIVATE KEY-----|AKIA[0-9A-Z]{16}' -- . ':!.github/workflows/ci.yml'; then
+            echo "::error::a private key or AWS access key is committed"; status=1
+          fi
+          for key in keys/*.asc; do
+            grep -q 'PGP PUBLIC KEY BLOCK' "$key" && ! grep -q 'PRIVATE KEY BLOCK' "$key" \
+              || { echo "::error::$key isn't a public key"; status=1; }
+          done
+          exit $status

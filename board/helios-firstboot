@@ -1,0 +1,142 @@
+#!/bin/bash
+# Sets up Helios on a Debian board (relay or transcoder) at first boot, from what prepare-board.sh
+# staged in /root/helios-provision (root only, 0700):
+#
+#   settings.env                    HELIOS_USER, HELIOS_HOSTNAME, APT_URL
+#   helios-archive-keyring.gpg      the key of Helios's suite, stable (checked when staged)
+#   helios-packages-archive-keyring.gpg   the key of helios-packages' suite, trixie (checked)
+#   authorized_keys                 the operator's SSH key for HELIOS_USER
+#   tokens/, helios.toml, amazon-root-cas.pem   the device's SoftHSM2 token and config
+#
+# On an RK3588 board it also adds helios-packages' rk3588 component (helios-ffmpeg-rk3588,
+# helios-gst-rockchip-rk3588). It installs nginx with the RTMP module, nftables and the adaptive
+# bitrate encoders (helios-belacoder, helios-ceracoder), disables the stock nginx.service, loads
+# Helios's firewall, and starts the stream daemon and rtmp-ingest if helios.toml enables them.
+#
+# Each step can run again, so the service just retries on failure. At the end Helios runs, the
+# staging directory (which holds the device key) is shredded, and this service is disabled.
+set -euo pipefail
+
+STAGE=/root/helios-provision
+# shellcheck source=/dev/null
+. "$STAGE/settings.env"
+log() { echo "helios-firstboot: $*"; }
+
+# The board's SoC, from the device tree: the RK3588 (Orange Pi 5 Plus) gets helios-packages'
+# rk3588 component: the Rockchip MPP/RGA FFmpeg, and the Rockchip GStreamer plugin for the
+# adaptive bitrate encoders.
+components=main
+board_packages=()
+if tr '\0' '\n' </proc/device-tree/compatible 2>/dev/null | grep -qx 'rockchip,rk3588'; then
+    components="main rk3588"
+    board_packages+=(helios-ffmpeg-rk3588 helios-gst-rockchip-rk3588)
+fi
+
+log "the Helios APT repository (helios-packages: $components)"
+# Two suites, each with its own key: stable (Helios, from kench/helios) and trixie (board
+# packages such as srtla, from kench/helios-packages). Neither key can sign for the other suite.
+for keyring in helios-archive-keyring.gpg helios-packages-archive-keyring.gpg; do
+    install -D -m 0644 "$STAGE/$keyring" "/usr/share/keyrings/$keyring"
+done
+cat >/etc/apt/sources.list.d/helios.list <<SOURCES
+deb [arch=arm64 signed-by=/usr/share/keyrings/helios-archive-keyring.gpg] $APT_URL stable main
+deb [arch=arm64 signed-by=/usr/share/keyrings/helios-packages-archive-keyring.gpg] $APT_URL trixie $components
+SOURCES
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+# nginx and its RTMP module for rtmp-ingest (helios-rtmp.service), nftables for Helios's firewall,
+# and the GStreamer encoders for adaptive bitrate (a profile's encoder = belacoder / ceracoder).
+apt-get install -y helios helios-srtla-send unattended-upgrades nginx libnginx-mod-rtmp \
+    nftables helios-belacoder helios-ceracoder "${board_packages[@]}"
+# rtmp-ingest runs its own nginx (helios-rtmp.service); the stock one would only serve the
+# default page on port 80, as root. Disabled rather than masked, so it can come back if needed.
+systemctl disable --now nginx.service
+# unattended-upgrades runs daily. The helios package's 52helios-unattended-upgrades covers the
+# stable suite; this covers helios-packages' trixie suite.
+cat >/etc/apt/apt.conf.d/53helios-packages-unattended-upgrades <<CONF
+// Written by helios-firstboot: unattended-upgrades installs helios-packages releases
+// (Release: Origin "Helios", Label "Helios packages", Suite "trixie").
+Unattended-Upgrade::Origins-Pattern {
+    "origin=Helios,label=Helios packages,archive=trixie";
+};
+CONF
+cat >/etc/apt/apt.conf.d/20auto-upgrades <<CONF
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+CONF
+
+log "the device identity"
+install -d -m 0755 /etc/helios
+install -m 0644 "$STAGE/helios.toml" /etc/helios/helios.toml
+install -m 0644 "$STAGE/amazon-root-cas.pem" /etc/helios/amazon-root-cas.pem
+cat >/etc/helios/softhsm2.conf <<CONF
+# Written by helios-firstboot. Helios's token, readable only by helios.
+directories.tokendir = /var/lib/helios/softhsm/tokens
+objectstore.backend = file
+log.level = INFO
+slots.removable = false
+slots.mechanisms = ALL
+CONF
+chmod 0644 /etc/helios/softhsm2.conf
+install -d -m 0750 -o root -g helios /var/lib/helios
+install -d -m 0700 -o helios -g helios /var/lib/helios/softhsm
+rm -rf /var/lib/helios/softhsm/tokens
+cp -r "$STAGE/tokens" /var/lib/helios/softhsm/tokens
+chown -R helios:helios /var/lib/helios/softhsm/tokens
+chmod -R u=rwX,go= /var/lib/helios/softhsm/tokens
+
+log "SSH: key-only login for $HELIOS_USER"
+home=$(getent passwd "$HELIOS_USER" | cut -d: -f6)
+[ -n "$home" ] || { log "no user $HELIOS_USER"; exit 1; }
+install -d -m 0700 -o "$HELIOS_USER" -g "$HELIOS_USER" "$home/.ssh"
+install -m 0600 -o "$HELIOS_USER" -g "$HELIOS_USER" "$STAGE/authorized_keys" "$home/.ssh/authorized_keys"
+install -d -m 0755 /etc/ssh/sshd_config.d
+cat >/etc/ssh/sshd_config.d/10-helios.conf <<CONF
+# Written by helios-firstboot: SSH keys only, no root login.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+CONF
+sshd -t
+systemctl reload ssh || systemctl reload sshd || true
+passwd -l root >/dev/null
+
+log "hostname $HELIOS_HOSTNAME"
+hostnamectl set-hostname "$HELIOS_HOSTNAME"
+if grep -q '^127\.0\.1\.1' /etc/hosts; then
+    sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$HELIOS_HOSTNAME/" /etc/hosts
+else
+    printf '127.0.1.1\t%s\n' "$HELIOS_HOSTNAME" >>/etc/hosts
+fi
+
+# Whether a [section] of the staged helios.toml has enabled = true.
+section_enabled() {
+    awk -v want="[$1]" '
+        /^[[:space:]]*\[/ { gsub(/[[:space:]]/, ""); here = ($0 == want); next }
+        here && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)/ { found = 1 }
+        END { exit !found }' /etc/helios/helios.toml
+}
+# A unit the installed Helios ships (0.1.2 has neither the firewall nor the stream units).
+has_unit() { [ -f "/usr/lib/systemd/system/$1" ] || [ -f "/lib/systemd/system/$1" ]; }
+
+if has_unit helios-firewall.service; then
+    log "Helios's firewall rules"
+    systemctl enable --now helios-firewall.service
+fi
+if has_unit helios-stream.service && section_enabled modules.stream; then
+    log "the stream daemon"
+    systemctl enable --now helios-stream.service
+    if has_unit helios-rtmp.service && section_enabled modules.stream.rtmp_ingest; then
+        log "rtmp-ingest"
+        systemctl enable --now helios-rtmp.service
+    fi
+fi
+
+log "starting Helios"
+systemctl enable --now helios.service
+
+log "removing the staged files"
+find "$STAGE" -type f -exec shred -u {} +
+rm -rf "$STAGE"
+systemctl disable helios-firstboot.service
+log "done"
