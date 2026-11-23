@@ -46,8 +46,8 @@ Usage: $0 --rootfs DIR --role ROLE --mac MAC [--mac MAC ...] --user NAME [option
   --no-sudo           testing only: write the card's files without sudo (a fake rootfs you own)
 
 Provisioning options passed to provision-device.sh: --out, --thing-name, --policy, --region,
---role-alias, --helios, --module, --pkcs11-provider, --bootstrap-url, --no-register,
---test-certificate.
+--role-alias, --helios, --module, --pkcs11-provider, --bootstrap-url, --gps-device,
+--no-register, --test-certificate.
 USAGE
 }
 
@@ -92,7 +92,7 @@ while [ $# -gt 0 ]; do
         --out) OUT=${2:?}; shift 2 ;;
         --thing-name) THING=${2:?}; shift 2 ;;
         --policy | --region | --role-alias | --helios | --module | --pkcs11-provider \
-            | --bootstrap-url)
+            | --bootstrap-url | --gps-device)
             PASS+=("$1" "${2:?}"); shift 2 ;;
         --no-register | --test-certificate) PASS+=("$1"); shift ;;
         -h | --help) usage; exit 0 ;;

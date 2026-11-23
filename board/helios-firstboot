@@ -10,7 +10,7 @@
 #
 # On an RK3588 board it also adds helios-packages' rk3588 component (helios-ffmpeg-rk3588,
 # helios-gst-rockchip-rk3588). It installs nginx with the RTMP module, nftables, the adaptive
-# bitrate encoders (helios-belacoder, helios-ceracoder) and iw (for checking Wi-Fi by hand),
+# bitrate encoders (helios-belacoder, helios-ceracoder), iw (for checking Wi-Fi by hand) and gpsd,
 # disables the stock nginx.service, loads Helios's firewall, and starts the stream daemon and
 # rtmp-ingest if helios.toml enables them.
 #
@@ -47,9 +47,22 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 # nginx and its RTMP module for rtmp-ingest (helios-rtmp.service), nftables for Helios's firewall,
 # the GStreamer encoders for adaptive bitrate (a profile's encoder = belacoder / ceracoder), and
-# iw to check the Wi-Fi adapter by hand (iw dev <if> scan). Helios itself doesn't use iw.
+# iw to check the Wi-Fi adapter by hand (iw dev <if> scan). Helios itself doesn't use iw. gpsd
+# for the gps module (LLD 10), and gpsd-clients (gpspipe, gpsmon) to check a receiver by hand.
 apt-get install -y helios helios-srtla-send unattended-upgrades nginx libnginx-mod-rtmp \
-    nftables helios-belacoder helios-ceracoder iw "${board_packages[@]}"
+    nftables helios-belacoder helios-ceracoder iw gpsd gpsd-clients "${board_packages[@]}"
+# gpsd reads without clients (-n: the first fix is ready sooner) and never writes to a receiver
+# (-b); it opens receivers its udev rules know by itself (USBAUTO), and Helios adds the one in
+# [modules.gps] device. Its socket is made again so the helios package's drop-in (SocketGroup=
+# helios) applies even if apt configured gpsd before helios created the group.
+cat >/etc/default/gpsd <<GPSD
+# Written by helios-firstboot (LLD 10).
+DEVICES=""
+GPSD_OPTIONS="-n -b"
+USBAUTO="true"
+GPSD
+systemctl stop gpsd.service gpsd.socket || true
+systemctl enable --now gpsd.socket gpsd.service
 # rtmp-ingest runs its own nginx (helios-rtmp.service); the stock one would only serve the
 # default page on port 80, as root. Disabled rather than masked, so it can come back if needed.
 systemctl disable --now nginx.service
