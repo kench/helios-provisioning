@@ -60,6 +60,9 @@ Usage: $0 --target scanner --drive DIR --mac MAC [--mac MAC ...] [options]
                       OpenSSL's pkcs11-provider module (default: pkcs11.so in OpenSSL's
                       modules directory), for example from an unpacked
                       'apt download pkcs11-provider' when it can't be installed
+  --gps-device PATH   board: the GPS receiver gpsd should open, for [modules.gps] device (a USB
+                      serial bridge gpsd's hotplug rules don't know, such as the MCP2221's
+                      /dev/serial/by-id/... path). Leave out for receivers gpsd finds itself
   --replace           scanner: replace a token that is already on the drive
   --bootstrap-url URL the bootstrap service's base URL, ending in /v1, for helios.toml and the
                       registration (default: the HeliosCloud stack's BootstrapUrl)
@@ -89,6 +92,7 @@ HELIOS=helios
 MODULE=/usr/lib/softhsm/libsofthsm2.so
 PROVIDER=
 REPLACE=false
+GPS_DEVICE=
 TEST_CERT=false
 # The HeliosCloud stack's BootstrapUrl output: the default execute-api domain, for now
 # (Bootstrap API, section 7).
@@ -111,6 +115,7 @@ while [ $# -gt 0 ]; do
         --module) MODULE=${2:?}; shift 2 ;;
         --pkcs11-provider) PROVIDER=${2:?}; shift 2 ;;
         --replace) REPLACE=true; shift ;;
+        --gps-device) GPS_DEVICE=${2:?}; shift 2 ;;
         --test-certificate) TEST_CERT=true; shift ;;
         --bootstrap-url) BOOTSTRAP_URL=${2:?}; shift 2 ;;
         --no-register) REGISTER=false; shift ;;
@@ -122,6 +127,10 @@ done
 # --- Checks, before anything is created -------------------------------------------------------
 
 [ ${#MACS[@]} -gt 0 ] || { usage >&2; die "at least one --mac is required"; }
+if [ -n "$GPS_DEVICE" ]; then
+    [ "$TARGET" = board ] || die "--gps-device is for --target board"
+    [[ $GPS_DEVICE =~ ^/[A-Za-z0-9._:/+@-]+$ ]] || die "not a device path: $GPS_DEVICE"
+fi
 case $TARGET in
     scanner)
         ROLE=scanner
@@ -394,6 +403,16 @@ root_ca              = "/etc/helios/amazon-root-cas.pem"
 # USB devices (LLD 5): USB Ethernet and cellular uplinks, cameras, audio and the GPS. The
 # boards' package is built with --features module-usb.
 enabled = true
+
+[modules.net]
+# Network interfaces, addresses, default routes and Wi-Fi (LLD 3).
+enabled = true
+
+[modules.gps]
+# The position, from gpsd (LLD 10; Helios 0.8.0 and later). Without a receiver the gps shadow
+# says so; gpsd is installed at first boot.
+enabled = true
+$( [ -n "$GPS_DEVICE" ] && echo "device = \"$GPS_DEVICE\"" || echo '# device = "/dev/serial/by-id/..."   # a receiver gpsd doesn'"'"'t find by itself' )
 TOML
     cp -r "$WORK/tokens" "$STAGE/tokens"
     diff -r "$WORK/tokens" "$STAGE/tokens" >/dev/null || die "the token copy in $STAGE differs"

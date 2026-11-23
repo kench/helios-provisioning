@@ -113,8 +113,15 @@ bootstrap registration: read them from the board's label, or boot the stock imag
 On an RK3588 board (from the device tree) first boot also adds helios-packages' `rk3588`
 component and installs `helios-ffmpeg-rk3588` and `helios-gst-rockchip-rk3588`; every board gets
 nginx with the RTMP module, nftables, the adaptive bitrate encoders (`helios-belacoder`,
-`helios-ceracoder`) and `iw` (to check the Wi-Fi adapter by hand, `iw dev <if> scan`), and the
-stream daemon and rtmp-ingest start if `helios.toml` enables them.
+`helios-ceracoder`), `iw` (to check the Wi-Fi adapter by hand, `iw dev <if> scan`) and gpsd with
+gpsd-clients, and the stream daemon and rtmp-ingest start if `helios.toml` enables them.
+
+**GPS** (LLD 10): first boot sets gpsd to read without clients and never write to a receiver
+(`GPSD_OPTIONS="-n -b"`, `USBAUTO="true"`), and the board's `helios.toml` enables
+`[modules.gps]`. gpsd opens receivers its udev rules know by itself; for one behind a USB serial
+bridge they don't know (the owner's receiver is behind a Microchip MCP2221), pass its stable path
+to `prepare-board.sh` as `--gps-device /dev/serial/by-id/...`, and Helios asks gpsd to open it.
+The board's `helios.toml` also enables `[modules.net]`.
 
 **Raspberry Pi 5 (to come):** Raspberry Pi OS initializes with cloud-init rather than Armbian's
 first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
