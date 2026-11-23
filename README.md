@@ -126,6 +126,16 @@ copy of the token in `/run/helios/token`, and the master on disk is written only
 changes the token (LLD 1, section 4.12), since SoftHSM rewrites the token at every login and a
 power cut then could destroy it.
 
+**Bonding uplinks** (LLD 3, section 5): first boot adds `[modules.stream]` with `srtla_uplinks`,
+so an `srtla://` destination bonds the board's own Ethernet and Wi-Fi as well as USB uplinks.
+The board's own interfaces are PCIe or platform devices, and the `usb:*` categories don't find
+them. Their names differ by board, so `helios-firstboot` finds them in sysfs: interfaces with a
+device that isn't on USB, Ethernet first, then Wi-Fi. On the Orange Pi 5 Plus that gives
+`["enP3p49s0", "enP4p65s0", "wlP2p33s0", "usb:ethernet", "usb:cellular", "usb:wifi"]`. An
+interface with no address or default route carries no link. Streaming stays off
+(`enabled` isn't set) until an operator turns it on, and a staged `helios.toml` that already has
+`[modules.stream]` is left alone.
+
 **Raspberry Pi 5 (to come):** Raspberry Pi OS initializes with cloud-init rather than Armbian's
 first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
 so the Pi needs its own path in `prepare-board.sh`: cloud-init configuration on the boot
