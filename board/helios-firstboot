@@ -100,6 +100,39 @@ cp -r "$STAGE/tokens" /var/lib/helios/softhsm/tokens
 chown -R helios:helios /var/lib/helios/softhsm/tokens
 chmod -R u=rwX,go= /var/lib/helios/softhsm/tokens
 
+# The board's own Ethernet and Wi-Fi interfaces (PCIe or platform, not USB), Ethernet first, as a
+# TOML list prefix. Their names differ by board (the Orange Pi 5 Plus has enP3p49s0, enP4p65s0
+# and wlP2p33s0), so they're found here rather than on the provisioning computer.
+onboard_uplinks() {
+    for kind in ethernet wifi; do
+        for dev in /sys/class/net/*; do
+            [ -e "$dev/device" ] || continue
+            case $(readlink -f "$dev/device") in */usb*) continue ;; esac
+            [ "$(cat "$dev/type" 2>/dev/null)" = 1 ] || continue
+            if [ -d "$dev/wireless" ] || [ -e "$dev/phy80211" ]; then
+                this=wifi
+            else
+                this=ethernet
+            fi
+            if [ "$this" = "$kind" ]; then printf '"%s", ' "${dev##*/}"; fi
+        done
+    done
+}
+if grep -q '^[[:space:]]*\[modules\.stream\]' /etc/helios/helios.toml; then
+    log "bonding uplinks: helios.toml already has [modules.stream], left alone"
+else
+    uplinks=$(onboard_uplinks)
+    log "bonding uplinks: ${uplinks}and USB Ethernet, cellular and Wi-Fi"
+    cat >>/etc/helios/helios.toml <<TOML
+
+[modules.stream]
+# Video streams (LLD 4): off until an operator sets enabled = true and adds outputs, profiles and
+# streams. An srtla:// destination bonds these uplinks: the board's own Ethernet and Wi-Fi (found
+# by helios-firstboot) and any USB uplink plugged in later (LLD 3, section 5).
+srtla_uplinks = [${uplinks}"usb:ethernet", "usb:cellular", "usb:wifi"]
+TOML
+fi
+
 log "SSH: key-only login for $HELIOS_USER"
 home=$(getent passwd "$HELIOS_USER" | cut -d: -f6)
 [ -n "$home" ] || { log "no user $HELIOS_USER"; exit 1; }
