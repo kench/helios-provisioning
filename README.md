@@ -121,7 +121,10 @@ gpsd-clients, and the stream daemon and rtmp-ingest start if `helios.toml` enabl
 `[modules.gps]`. gpsd opens receivers its udev rules know by itself; for one behind a USB serial
 bridge they don't know (the owner's receiver is behind a Microchip MCP2221), pass its stable path
 to `prepare-board.sh` as `--gps-device /dev/serial/by-id/...`, and Helios asks gpsd to open it.
-The board's `helios.toml` also enables `[modules.net]`.
+The board's `helios.toml` also enables `[modules.net]`. Its `[identity]` sets `token_copy = "tmpfs"`: SoftHSM runs on a
+copy of the token in `/run/helios/token`, and the master on disk is written only when Helios
+changes the token (LLD 1, section 4.12), since SoftHSM rewrites the token at every login and a
+power cut then could destroy it.
 
 **Raspberry Pi 5 (to come):** Raspberry Pi OS initializes with cloud-init rather than Armbian's
 first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
