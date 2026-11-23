@@ -391,6 +391,10 @@ token_label   = "$TOKEN"
 key_label     = "$KEY"
 certificate   = "token"
 pin           = "bootstrap"
+# SoftHSM works on a tmpfs copy of the token; the master on disk is written only when Helios
+# changes the token, so a power cut can't destroy it (LLD 1, section 4.12; Helios 0.7.0 and later;
+# power-cut tested on the Orange Pi 2026-11-22).
+token_copy    = "tmpfs"
 
 [aws]
 region               = "$REGION"
