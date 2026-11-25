@@ -111,6 +111,20 @@ else
 # streams. An srtla:// destination bonds these uplinks: the board's own Ethernet and Wi-Fi ports,
 # whatever they're called, and any USB uplink, each once it has an address (LLD 3, section 5).
 srtla_uplinks = ["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]
+
+# A standard low-bandwidth profile for any source (test pattern, camera or RTMP): HEVC on the
+# board's hardware encoder through belacoder, scaled to 480p, adapting between 500 and 2000
+# kbit/s as the uplinks allow (about 450 MB an hour at 1000). Pick it with
+# heliosctl streams update ... --encoding-profile hevc-480p.
+[modules.stream.profiles.hevc-480p]
+video = "hevc_rkmpp"
+encoder = "belacoder"
+bitrate_mode = "adaptive"
+bitrate_kbps = 1000
+min_bitrate_kbps = 500
+max_bitrate_kbps = 2000
+scale = "848x480"
+audio = "aac"
 TOML
 fi
 

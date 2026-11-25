@@ -126,13 +126,15 @@ copy of the token in `/run/helios/token`, and the master on disk is written only
 changes the token (LLD 1, section 4.12), since SoftHSM rewrites the token at every login and a
 power cut then could destroy it.
 
-**Bonding uplinks** (LLD 3, section 5): first boot adds `[modules.stream]` with
-`srtla_uplinks = ["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]`, so an
-`srtla://` destination bonds the board's own Ethernet and Wi-Fi ports (whatever they're called)
-as well as USB uplinks, each once it has an address and a default route. A port that gets a cable
-later joins by itself. `net:*` needs Helios 0.13.0 or later. Streaming stays off (`enabled` isn't
-set) until an operator turns it on, and a staged `helios.toml` that already has
-`[modules.stream]` is left alone.
+**Bonding uplinks** (LLD 3, section 5): first boot adds `[modules.stream]` with `srtla_uplinks =
+["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]`, so an `srtla://`
+destination bonds the board's own Ethernet and Wi-Fi ports (whatever they're called) as well as USB
+uplinks, each once it has an address and a default route. A port that gets a cable later joins by
+itself. `net:*` needs Helios 0.13.0 or later. It also adds a standard low-bandwidth profile,
+`hevc-480p`: HEVC through belacoder on the hardware encoder, scaled to 848x480, adaptive from 500 to
+2000 kbit/s (1000 to start), with AAC audio, for any source. Streaming stays off (`enabled` isn't
+set) until an operator turns it on, and a staged `helios.toml` that already has `[modules.stream]`
+is left alone.
 
 **Raspberry Pi 5 (to come):** Raspberry Pi OS initializes with cloud-init rather than Armbian's
 first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
