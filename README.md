@@ -11,7 +11,7 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | `register-device.sh` | Registration with the bootstrap service (SigV4), also on its own to retry |
 | `update-device-token.sh` | Re-provisioning: the new token's PIN and challenge key on an existing record |
 | `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
-| `prepare-board.sh` | Puts a board's staged files on a flashed Armbian SD card |
+| `prepare-board.sh` | Puts a board's staged files on a flashed Armbian or Raspberry Pi OS SD card |
 | `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service |
 | `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
 | `keys/` | The public keys of the Helios APT repository's two suites (`prepare-board.sh` checks their fingerprints) |
@@ -75,7 +75,7 @@ Tested 2026-11-20 with `--test-certificate`: the resulting token passed
 existed: Helios got AWS credentials with the token on this computer and on the scanner (that
 test identity was then deleted).
 
-## Debian boards (Orange Pi 5 Plus; Raspberry Pi 5 to come)
+## Debian boards (Orange Pi 5 Plus, Raspberry Pi 5)
 
 Decided 2026-11-21: boards are provisioned on this computer like the scanner, the stock Armbian
 image is flashed and then edited, and the operator logs in as a named sudo user with an SSH key.
@@ -97,6 +97,23 @@ image is flashed and then edited, and the operator logs in as a named sudo user 
    from `--ssh-key`, or the first ED25519 key in ssh-agent.
 3. Unmount, boot the board on Ethernet, and follow it with
    `ssh <you>@<board> journalctl -fu helios-firstboot`.
+
+**Raspberry Pi 5:** flash Raspberry Pi OS Lite (arm64, Trixie), mount both partitions (`rootfs`
+and `bootfs`), and pass the boot partition too:
+
+```sh
+AWS_PROFILE=helios-provisioning ./prepare-board.sh --rootfs /media/$USER/rootfs \
+    --bootfs /media/$USER/bootfs --role transcoder --mac <eth0 MAC> --mac <wlan0 MAC> \
+    --user <your login> --helios ../helios/target/release/helios
+```
+
+Instead of Armbian's presets it writes a cloud-init NoCloud seed to the boot partition:
+`user-data` (your user, the sudo password's SHA-512 hash only, your SSH key, the hostname, US
+Pacific time), `meta-data` and `network-config` (DHCP on `eth0`), plus an empty `ssh` file,
+which Raspberry Pi OS needs to start SSH (`sshswitch.service`; cloud-init alone leaves it off).
+The staged files and `helios-firstboot` go on the root filesystem as for Armbian, with the
+service enabled on the card and ordered after cloud-init, which creates the user first. It
+refuses a card that has already booted (cloud-init's `/var/lib/cloud/instance` exists).
 
 At first boot Armbian creates the user from the presets and runs `provisioning.sh`, which
 removes the presets and starts `helios-firstboot.service`. That retries every minute until it
@@ -140,15 +157,11 @@ off (`enabled` isn't set) until an operator turns it on, and a staged `helios.to
 `[modules.stream]` is left alone. First boot also enables `helios-routes` (source routing for bonded
 uplinks) and `helios-wifi.path`, which the helios package enables only on an upgrade.
 
-**Raspberry Pi 5:** Raspberry Pi OS initializes with cloud-init rather than Armbian's first-boot
-presets ([cloud-init on Raspberry Pi
-OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)), so `prepare-board.sh` doesn't
-handle it yet. The first Pi 5 (2026-11-26) was set up by hand: a cloud-init NoCloud seed in the boot
-partition (`user-data` with the operator and their SSH key, `meta-data`, `network-config`) plus an
-empty `ssh` file (cloud-init alone leaves SSH off; Raspberry Pi OS's `sshswitch` turns it on), then
-`provision-device.sh --target board` and this `helios-firstboot`, run over SSH with the stage in
-`/root/helios-provision`. Still to do: `prepare-board.sh` writing that seed and staging, and running
-`helios-firstboot` from cloud-init.
+**Raspberry Pi 5 notes** (from the first one, 2026-11-26): USB-C Power Delivery offers at most 3 A
+at 5 V, so with any supply but Raspberry Pi's 27 W one the Pi limits its USB ports to 600 mA in
+total, and a camera that charges from USB (the Osmo Pocket 3) trips over-current until
+`usb_max_current_enable=1` is set in `config.txt`. The Pocket's own H.264 can't be captured on the
+Pi 5 (the driver gets no buffer size): use its MJPEG with `x264-1080p`.
 
 ## Re-provisioning a board remotely
 

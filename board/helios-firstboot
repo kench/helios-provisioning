@@ -121,7 +121,7 @@ else
 srtla_uplinks = ["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]
 TOML
     if [ "$soc" = rk3588 ]; then
-        log "low-bandwidth profile: hevc-480p (the RK3588's hardware HEVC encoder)"
+        log "profiles: hevc-480p, hevc-720p and hevc-1080p (the RK3588's hardware HEVC encoder)"
         cat >>/etc/helios/helios.toml <<TOML
 
 # A standard low-bandwidth profile for any source (test pattern, camera or RTMP): HEVC on the
@@ -137,6 +137,29 @@ min_bitrate_kbps = 500
 max_bitrate_kbps = 2000
 scale = "848x480"
 audio = "aac"
+
+# The same ladder as the Raspberry Pi 5's x264 profiles, in HEVC, which needs about half the
+# bitrate of H.264 for the same picture. A camera is asked for 1080p30 MJPEG (decoded by MPP);
+# RTMP is decoded by MPP and scaled by RGA; the test pattern is converted in software.
+[modules.stream.profiles.hevc-720p]
+video = "hevc_rkmpp"
+encoder = "belacoder"
+bitrate_mode = "adaptive"
+bitrate_kbps = 1500
+min_bitrate_kbps = 750
+max_bitrate_kbps = 3000
+scale = "1280x720"
+audio = "aac"
+
+[modules.stream.profiles.hevc-1080p]
+video = "hevc_rkmpp"
+encoder = "belacoder"
+bitrate_mode = "adaptive"
+bitrate_kbps = 4000
+min_bitrate_kbps = 1500
+max_bitrate_kbps = 6000
+audio = "aac"
+input = { format = "mjpeg", size = "1920x1080", fps = 30 }
 TOML
     elif [ "$soc" = bcm2712 ]; then
         log "software profiles: x264-480p, x264-720p and x264-1080p (no hardware video encoder)"
