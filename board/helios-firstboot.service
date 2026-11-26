@@ -3,7 +3,8 @@
 [Unit]
 Description=Helios first-boot setup
 Wants=network-online.target
-After=network-online.target
+# On Raspberry Pi OS, cloud-init creates the operator's user first (prepare-board.sh's seed).
+After=network-online.target cloud-final.service
 ConditionPathExists=/root/helios-provision
 
 [Service]

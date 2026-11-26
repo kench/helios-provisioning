@@ -1,34 +1,42 @@
 #!/bin/bash
-# Prepares a freshly flashed Armbian SD card for a Helios Debian board (relay or transcoder, for
-# example the Orange Pi 5 Plus), so it sets itself up on its first boot with no one logged in.
+# Prepares a freshly flashed SD card for a Helios Debian board (role transcoder), so it sets
+# itself up on its first boot with no one logged in. Two kinds of card:
+#
+#   - Armbian (the Orange Pi 5 Plus): one ext4 partition, --rootfs;
+#   - Raspberry Pi OS (the Raspberry Pi 5): its root filesystem, --rootfs, and its FAT boot
+#     partition, --bootfs.
 #
 #   1. provisions the device on this computer (provision-device.sh --target board): SoftHSM2
 #      token with the device key and certificate, helios.toml, registration with the bootstrap
 #      service. The token is staged in tmpfs, never on this computer's disk;
-#   2. writes Armbian's first-boot presets (/root/.not_logged_in_yet, docs.armbian.com/
-#      user-guide/autoconfig): the operator's user with a random password (kept only in the
-#      provisioning record, for sudo), a random root password nobody keeps, en_US.UTF-8 and
-#      US Pacific time;
+#   2. writes the OS's first-boot setup for the operator's user, with a random password (kept
+#      only in the provisioning record, for sudo) and US Pacific time:
+#      - Armbian: its presets (/root/.not_logged_in_yet, docs.armbian.com/user-guide/autoconfig),
+#        with a random root password nobody keeps and en_US.UTF-8;
+#      - Raspberry Pi OS: a cloud-init NoCloud seed in the boot partition (user-data with the
+#        user, the password's SHA-512 hash only and the SSH key; meta-data; network-config with
+#        DHCP on eth0), and an empty ssh file there, which Raspberry Pi OS needs to start SSH;
 #   3. stages the token, config, the operator's SSH key and the APT repository's signing key in
-#      /root/helios-provision (0700), and installs /root/provisioning.sh, which Armbian runs once
-#      after its first-boot setup, and helios-firstboot (board/), which that starts;
+#      /root/helios-provision (0700), and installs helios-firstboot (board/) and its service.
+#      Armbian starts it from /root/provisioning.sh after its own setup; on Raspberry Pi OS the
+#      service is enabled on the card and runs after cloud-init;
 #   4. at first boot, helios-firstboot adds the Helios APT repository, installs helios and
 #      unattended-upgrades, installs the token and config, turns SSH to key-only with no root
 #      login, sets the hostname, starts Helios, and shreds the staged files.
 #
-# Run it with the card's root filesystem mounted (Armbian images have one ext4 partition). Files
-# on the card are written with sudo; everything else runs as you, with your AWS profile for the
-# provisioning (AWS_PROFILE=helios-provisioning).
+# Run it with the card's partitions mounted. Files on the card are written with sudo; everything
+# else runs as you, with your AWS profile for the provisioning (AWS_PROFILE=helios-provisioning).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
     cat <<USAGE
-Usage: $0 --rootfs DIR --role ROLE --mac MAC [--mac MAC ...] --user NAME [options]
+Usage: $0 --rootfs DIR [--bootfs DIR] --role ROLE --mac MAC [--mac MAC ...] --user NAME [options]
 
   --rootfs DIR        the card's root filesystem, mounted on this computer
-  --role ROLE         relay or transcoder
+  --bootfs DIR        Raspberry Pi OS: the card's boot partition (bootfs), mounted
+  --role ROLE         transcoder (the only board role)
   --mac MAC           a built-in MAC address of the board (repeat for each adapter)
   --user NAME         the operator's login on the board (sudo, SSH key only)
   --ssh-key FILE      the operator's public SSH key (default: the first ED25519 key in ssh-agent)
@@ -57,6 +65,7 @@ die() {
 }
 
 ROOTFS=
+BOOTFS=
 ROLE=
 MACS=()
 OPERATOR=
@@ -77,6 +86,7 @@ THING=
 while [ $# -gt 0 ]; do
     case $1 in
         --rootfs) ROOTFS=${2:?}; shift 2 ;;
+        --bootfs) BOOTFS=${2:?}; shift 2 ;;
         --role) ROLE=${2:?}; shift 2 ;;
         --mac) MACS+=("${2:?}"); shift 2 ;;
         --user) OPERATOR=${2:?}; shift 2 ;;
@@ -106,13 +116,29 @@ done
 [ -n "$OPERATOR" ] || { usage >&2; die "--user is required"; }
 [[ $OPERATOR =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "not a valid user name: $OPERATOR"
 case $ROLE in
-    relay | transcoder) ;;
-    *) usage >&2; die "--role must be relay or transcoder" ;;
+    transcoder) ;;
+    *) usage >&2; die "--role must be transcoder" ;;
 esac
-[ -f "$ROOTFS/etc/armbian-release" ] || die "$ROOTFS doesn't look like an Armbian root filesystem"
-# /root is 0700 on a real card, so this check needs sudo too.
-$SUDO test -e "$ROOTFS/root/.not_logged_in_yet" \
-    || die "$ROOTFS has already been booted (no /root/.not_logged_in_yet); flash it again"
+if [ -f "$ROOTFS/etc/armbian-release" ]; then
+    OS=armbian
+    [ -z "$BOOTFS" ] || die "--bootfs is for Raspberry Pi OS; an Armbian card has one partition"
+    # /root is 0700 on a real card, so this check needs sudo too.
+    $SUDO test -e "$ROOTFS/root/.not_logged_in_yet" \
+        || die "$ROOTFS has already been booted (no /root/.not_logged_in_yet); flash it again"
+elif [ -f "$ROOTFS/etc/rpi-issue" ]; then
+    OS=raspios
+    [ -n "$BOOTFS" ] || die "a Raspberry Pi OS card needs --bootfs (its boot partition) too"
+    if [ ! -f "$BOOTFS/config.txt" ] || [ ! -f "$BOOTFS/cmdline.txt" ]; then
+        die "$BOOTFS isn't a Raspberry Pi boot partition (no config.txt or cmdline.txt)"
+    fi
+    [ -e "$ROOTFS/usr/bin/cloud-init" ] \
+        || die "$ROOTFS has no cloud-init (Raspberry Pi OS before Trixie?)"
+    # cloud-init keeps its state here once it has run.
+    ! $SUDO test -e "$ROOTFS/var/lib/cloud/instance" \
+        || die "$ROOTFS has already been booted (cloud-init has run); flash it again"
+else
+    die "$ROOTFS doesn't look like an Armbian or Raspberry Pi OS root filesystem"
+fi
 if $SUDO test -e "$ROOTFS/root/helios-provision"; then
     $REPLACE || die "$ROOTFS already has /root/helios-provision; use --replace"
 fi
@@ -168,11 +194,13 @@ HELIOS_HOSTNAME=$HOST
 APT_URL=$APT_URL
 ENV
 
-# Armbian's presets. Passwords are random hex; the user's is kept in the record for sudo (SSH is
-# key-only), and root's isn't kept: helios-firstboot locks root.
+# The operator's sudo password: random hex, kept in the record (SSH is key-only).
 USER_PASSWORD=$(openssl rand -hex 16)
 printf '%s\n' "$USER_PASSWORD" >"$OUT/user-password"
-cat >"$WORK/not_logged_in_yet" <<PRESET
+
+if [ "$OS" = armbian ]; then
+    # Armbian's presets. Root's password isn't kept: helios-firstboot locks root.
+    cat >"$WORK/not_logged_in_yet" <<PRESET
 # Written by prepare-board.sh for $THING. Armbian's first-boot presets
 # (docs.armbian.com/user-guide/autoconfig); provisioning.sh removes this file.
 PRESET_NET_CHANGE_DEFAULTS="0"
@@ -186,6 +214,39 @@ PRESET_USER_PASSWORD="$USER_PASSWORD"
 PRESET_DEFAULT_REALNAME="$OPERATOR"
 PRESET_USER_SHELL="bash"
 PRESET
+else
+    # cloud-init's NoCloud seed, read from the boot partition (Raspberry Pi OS's
+    # 99_raspberry-pi.cfg). Only the password's hash goes on the card.
+    hash=$(openssl passwd -6 -stdin <"$OUT/user-password")
+    mkdir "$WORK/seed"
+    cat >"$WORK/seed/user-data" <<SEED
+#cloud-config
+# Written by prepare-board.sh for $THING: the operator's login. helios-firstboot does the rest.
+hostname: $HOST
+manage_etc_hosts: true
+timezone: America/Los_Angeles
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: $OPERATOR
+    shell: /bin/bash
+    groups: [adm, sudo, video, audio, plugdev, netdev, dialout]
+    lock_passwd: false
+    hashed_passwd: "$hash"
+    ssh_authorized_keys:
+      - $key
+SEED
+    printf 'instance-id: %s\nlocal-hostname: %s\n' "$THING" "$HOST" >"$WORK/seed/meta-data"
+    cat >"$WORK/seed/network-config" <<SEED
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: true
+      dhcp6: true
+      optional: true
+SEED
+fi
 
 # --- The card ----------------------------------------------------------------------------------
 
@@ -197,19 +258,31 @@ $SUDO install -d -m 0700 "${owner[@]}" "$ROOTFS/root/helios-provision"
 $SUDO cp -r "$S/." "$ROOTFS/root/helios-provision/"
 [ -n "$SUDO" ] && $SUDO chown -R root:root "$ROOTFS/root/helios-provision"
 $SUDO chmod -R u=rwX,go= "$ROOTFS/root/helios-provision"
-$SUDO install -m 0600 "${owner[@]}" "$WORK/not_logged_in_yet" "$ROOTFS/root/.not_logged_in_yet"
-$SUDO install -m 0700 "${owner[@]}" "$HERE/board/provisioning.sh" "$ROOTFS/root/provisioning.sh"
 $SUDO install -D -m 0755 "${owner[@]}" "$HERE/board/helios-firstboot" \
     "$ROOTFS/usr/local/sbin/helios-firstboot"
 $SUDO install -D -m 0644 "${owner[@]}" "$HERE/board/helios-firstboot.service" \
     "$ROOTFS/etc/systemd/system/helios-firstboot.service"
+if [ "$OS" = armbian ]; then
+    $SUDO install -m 0600 "${owner[@]}" "$WORK/not_logged_in_yet" "$ROOTFS/root/.not_logged_in_yet"
+    $SUDO install -m 0700 "${owner[@]}" "$HERE/board/provisioning.sh" "$ROOTFS/root/provisioning.sh"
+else
+    # Enabled on the card, as systemctl enable would: it starts at first boot, after cloud-init.
+    $SUDO install -d -m 0755 "${owner[@]}" "$ROOTFS/etc/systemd/system/multi-user.target.wants"
+    $SUDO ln -sfn /etc/systemd/system/helios-firstboot.service \
+        "$ROOTFS/etc/systemd/system/multi-user.target.wants/helios-firstboot.service"
+    echo "== Writing the cloud-init seed to $BOOTFS"
+    for f in user-data meta-data network-config; do
+        $SUDO cp "$WORK/seed/$f" "$BOOTFS/$f"
+    done
+    $SUDO touch "$BOOTFS/ssh"
+fi
 sync
 $SUDO diff -r "$S" "$ROOTFS/root/helios-provision" >/dev/null || die "the staged copy on the card differs"
 
 cat <<DONE
 
 == Done: $THING ($ROLE) on $ROOTFS
-Board:   user $OPERATOR (SSH key only), hostname $HOST, US Pacific time
+Board:   $OS: user $OPERATOR (SSH key only), hostname $HOST, US Pacific time
 Record:  $OUT (user-password: $OPERATOR's sudo password, 0600)
 Next:    unmount the card, boot the board on Ethernet, and follow its first boot with
          ssh $OPERATOR@<board> journalctl -fu helios-firstboot

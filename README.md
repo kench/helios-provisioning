@@ -11,7 +11,7 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | `register-device.sh` | Registration with the bootstrap service (SigV4), also on its own to retry |
 | `update-device-token.sh` | Re-provisioning: the new token's PIN and challenge key on an existing record |
 | `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
-| `prepare-board.sh` | Puts a board's staged files on a flashed Armbian SD card |
+| `prepare-board.sh` | Puts a board's staged files on a flashed Armbian or Raspberry Pi OS SD card |
 | `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service |
 | `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
 | `keys/` | The public keys of the Helios APT repository's two suites (`prepare-board.sh` checks their fingerprints) |
@@ -30,7 +30,7 @@ bootstrap service. It writes the result for one of two targets:
 
 - `--target scanner`: the PROXmobil3's USB drive. `provision-scanner.sh` is a shortcut for this,
   with the same options as before.
-- `--target board`: a staging directory for a Debian board (relay or transcoder), which
+- `--target board`: a staging directory for a Debian board (role `transcoder`), which
   `prepare-board.sh` puts on the board's SD card (below).
 
 Run `./provision-device.sh --help` for the options.
@@ -75,7 +75,7 @@ Tested 2026-11-20 with `--test-certificate`: the resulting token passed
 existed: Helios got AWS credentials with the token on this computer and on the scanner (that
 test identity was then deleted).
 
-## Debian boards (Orange Pi 5 Plus; Raspberry Pi 5 to come)
+## Debian boards (Orange Pi 5 Plus, Raspberry Pi 5)
 
 Decided 2026-11-21: boards are provisioned on this computer like the scanner, the stock Armbian
 image is flashed and then edited, and the operator logs in as a named sudo user with an SSH key.
@@ -98,11 +98,28 @@ image is flashed and then edited, and the operator logs in as a named sudo user 
 3. Unmount, boot the board on Ethernet, and follow it with
    `ssh <you>@<board> journalctl -fu helios-firstboot`.
 
+**Raspberry Pi 5:** flash Raspberry Pi OS Lite (arm64, Trixie), mount both partitions (`rootfs`
+and `bootfs`), and pass the boot partition too:
+
+```sh
+AWS_PROFILE=helios-provisioning ./prepare-board.sh --rootfs /media/$USER/rootfs \
+    --bootfs /media/$USER/bootfs --role transcoder --mac <eth0 MAC> --mac <wlan0 MAC> \
+    --user <your login> --helios ../helios/target/release/helios
+```
+
+Instead of Armbian's presets it writes a cloud-init NoCloud seed to the boot partition:
+`user-data` (your user, the sudo password's SHA-512 hash only, your SSH key, the hostname, US
+Pacific time), `meta-data` and `network-config` (DHCP on `eth0`), plus an empty `ssh` file,
+which Raspberry Pi OS needs to start SSH (`sshswitch.service`; cloud-init alone leaves it off).
+The staged files and `helios-firstboot` go on the root filesystem as for Armbian, with the
+service enabled on the card and ordered after cloud-init, which creates the user first. It
+refuses a card that has already booted (cloud-init's `/var/lib/cloud/instance` exists).
+
 At first boot Armbian creates the user from the presets and runs `provisioning.sh`, which
 removes the presets and starts `helios-firstboot.service`. That retries every minute until it
 has: added the Helios APT repository's two suites, each `signed-by` its own staged key (`stable`
 for Helios, `trixie` for kench/helios-packages; `prepare-board.sh` checks both fingerprints) and
-installed `helios`, `helios-srtla-send` (relay and transcoder) and `unattended-upgrades` (daily,
+installed `helios`, `helios-srtla-send` and `unattended-upgrades` (daily,
 for both suites); installed the token in `/var/lib/helios/softhsm/tokens`
 (`helios`, 0700), `/etc/helios/helios.toml`, the CAs and `softhsm2.conf`; made SSH key-only with
 no root login and locked root's password; set the hostname (default: the thing name); started
@@ -126,20 +143,25 @@ copy of the token in `/run/helios/token`, and the master on disk is written only
 changes the token (LLD 1, section 4.12), since SoftHSM rewrites the token at every login and a
 power cut then could destroy it.
 
-**Bonding uplinks** (LLD 3, section 5): first boot adds `[modules.stream]` with `srtla_uplinks`,
-so an `srtla://` destination bonds the board's own Ethernet and Wi-Fi as well as USB uplinks.
-The board's own interfaces are PCIe or platform devices, and the `usb:*` categories don't find
-them. Their names differ by board, so `helios-firstboot` finds them in sysfs: interfaces with a
-device that isn't on USB, Ethernet first, then Wi-Fi. On the Orange Pi 5 Plus that gives
-`["enP3p49s0", "enP4p65s0", "wlP2p33s0", "usb:ethernet", "usb:cellular", "usb:wifi"]`. An
-interface with no address or default route carries no link. Streaming stays off
-(`enabled` isn't set) until an operator turns it on, and a staged `helios.toml` that already has
-`[modules.stream]` is left alone.
+**Bonding uplinks** (LLD 3, section 5): first boot adds `[modules.stream]` with `srtla_uplinks =
+["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]`, so an `srtla://`
+destination bonds the board's own Ethernet and Wi-Fi ports (whatever they're called) as well as USB
+uplinks, each once it has an address and a default route. A port that gets a cable later joins by
+itself. `net:*` needs Helios 0.13.0 or later. It also adds standard profiles for any source (test
+pattern, camera or RTMP), through belacoder, adaptive, with AAC audio: on an RK3588, `hevc-480p`
+(HEVC on the hardware encoder, 848x480, 500 to 2000 kbit/s, 1000 to start); on a Raspberry Pi 5,
+which has no hardware video encoder, `x264-480p` (H.264 in software, the same range), `x264-720p`
+(1000 to 4000 kbit/s) and `x264-1080p` (3000 to 6000 kbit/s, for a camera that sends 1080p MJPEG,
+such as the Osmo Pocket 3), with Raspberry Pi OS's own FFmpeg (`/usr/bin/ffmpeg`). Streaming stays
+off (`enabled` isn't set) until an operator turns it on, and a staged `helios.toml` that already has
+`[modules.stream]` is left alone. First boot also enables `helios-routes` (source routing for bonded
+uplinks) and `helios-wifi.path`, which the helios package enables only on an upgrade.
 
-**Raspberry Pi 5 (to come):** Raspberry Pi OS initializes with cloud-init rather than Armbian's
-first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
-so the Pi needs its own path in `prepare-board.sh`: cloud-init configuration on the boot
-partition that creates the user and runs the same `helios-firstboot`.
+**Raspberry Pi 5 notes** (from the first one, 2026-11-26): USB-C Power Delivery offers at most 3 A
+at 5 V, so with any supply but Raspberry Pi's 27 W one the Pi limits its USB ports to 600 mA in
+total, and a camera that charges from USB (the Osmo Pocket 3) trips over-current until
+`usb_max_current_enable=1` is set in `config.txt`. The Pocket's own H.264 can't be captured on the
+Pi 5 (the driver gets no buffer size): use its MJPEG with `x264-1080p`.
 
 ## Re-provisioning a board remotely
 
