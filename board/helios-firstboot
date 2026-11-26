@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sets up Helios on a Debian board (relay or transcoder) at first boot, from what prepare-board.sh
+# Sets up Helios on a Debian board (role transcoder) at first boot, from what prepare-board.sh
 # staged in /root/helios-provision (root only, 0700):
 #
 #   settings.env                    HELIOS_USER, HELIOS_HOSTNAME, APT_URL

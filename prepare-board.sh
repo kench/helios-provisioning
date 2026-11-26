@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prepares a freshly flashed Armbian SD card for a Helios Debian board (relay or transcoder, for
+# Prepares a freshly flashed Armbian SD card for a Helios Debian board (role transcoder, for
 # example the Orange Pi 5 Plus), so it sets itself up on its first boot with no one logged in.
 #
 #   1. provisions the device on this computer (provision-device.sh --target board): SoftHSM2
@@ -28,7 +28,7 @@ usage() {
 Usage: $0 --rootfs DIR --role ROLE --mac MAC [--mac MAC ...] --user NAME [options]
 
   --rootfs DIR        the card's root filesystem, mounted on this computer
-  --role ROLE         relay or transcoder
+  --role ROLE         transcoder (the only board role)
   --mac MAC           a built-in MAC address of the board (repeat for each adapter)
   --user NAME         the operator's login on the board (sudo, SSH key only)
   --ssh-key FILE      the operator's public SSH key (default: the first ED25519 key in ssh-agent)
@@ -106,8 +106,8 @@ done
 [ -n "$OPERATOR" ] || { usage >&2; die "--user is required"; }
 [[ $OPERATOR =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "not a valid user name: $OPERATOR"
 case $ROLE in
-    relay | transcoder) ;;
-    *) usage >&2; die "--role must be relay or transcoder" ;;
+    transcoder) ;;
+    *) usage >&2; die "--role must be transcoder" ;;
 esac
 [ -f "$ROOTFS/etc/armbian-release" ] || die "$ROOTFS doesn't look like an Armbian root filesystem"
 # /root is 0700 on a real card, so this check needs sudo too.

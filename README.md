@@ -30,7 +30,7 @@ bootstrap service. It writes the result for one of two targets:
 
 - `--target scanner`: the PROXmobil3's USB drive. `provision-scanner.sh` is a shortcut for this,
   with the same options as before.
-- `--target board`: a staging directory for a Debian board (relay or transcoder), which
+- `--target board`: a staging directory for a Debian board (role `transcoder`), which
   `prepare-board.sh` puts on the board's SD card (below).
 
 Run `./provision-device.sh --help` for the options.
@@ -102,7 +102,7 @@ At first boot Armbian creates the user from the presets and runs `provisioning.s
 removes the presets and starts `helios-firstboot.service`. That retries every minute until it
 has: added the Helios APT repository's two suites, each `signed-by` its own staged key (`stable`
 for Helios, `trixie` for kench/helios-packages; `prepare-board.sh` checks both fingerprints) and
-installed `helios`, `helios-srtla-send` (relay and transcoder) and `unattended-upgrades` (daily,
+installed `helios`, `helios-srtla-send` and `unattended-upgrades` (daily,
 for both suites); installed the token in `/var/lib/helios/softhsm/tokens`
 (`helios`, 0700), `/etc/helios/helios.toml`, the CAs and `softhsm2.conf`; made SSH key-only with
 no root login and locked root's password; set the hostname (default: the thing name); started

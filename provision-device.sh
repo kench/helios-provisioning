@@ -3,7 +3,7 @@
 # computer, decided 2026-11-20) and writes the result where the device picks it up:
 #
 #   --target scanner  the PROXmobil3's USB drive (provision-scanner.sh runs this)
-#   --target board    a staging directory for a Debian board (relay or transcoder), which
+#   --target board    a staging directory for a Debian board (role transcoder), which
 #                     prepare-board.sh copies onto the board's SD card for its first boot
 #
 # Follows Device Certificate Provisioning, Option A, with the token built in a tmpfs working
@@ -46,7 +46,7 @@ Usage: $0 --target scanner --drive DIR --mac MAC [--mac MAC ...] [options]
   --target TARGET     scanner (the USB drive) or board (a staging directory for an SD card)
   --drive DIR         scanner: its USB drive (label MP_SD), mounted on this computer
   --stage DIR         board: an empty directory, preferably in tmpfs, for the token and config
-  --role ROLE         board: relay or transcoder (the scanner's role is scanner)
+  --role ROLE         board: transcoder (the scanner's role is scanner)
   --mac MAC           a built-in MAC address of the device (repeat for each adapter), for
                       the bootstrap service record
   --out DIR           where to keep the provisioning record (default: ./provisioned/<thing>)
@@ -150,8 +150,8 @@ case $TARGET in
     board)
         [ -n "$STAGE" ] || { usage >&2; die "--stage is required for --target board"; }
         case $ROLE in
-            relay | transcoder) ;;
-            *) usage >&2; die "--role must be relay or transcoder for --target board" ;;
+            transcoder) ;;
+            *) usage >&2; die "--role must be transcoder for --target board" ;;
         esac
         [ -d "$STAGE" ] || die "$STAGE isn't a directory"
         [ -z "$(ls -A "$STAGE")" ] || die "$STAGE isn't empty"
