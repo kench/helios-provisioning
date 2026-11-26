@@ -9,10 +9,10 @@
 #   tokens/, helios.toml, amazon-root-cas.pem   the device's SoftHSM2 token and config
 #
 # On an RK3588 board it also adds helios-packages' rk3588 component (helios-ffmpeg-rk3588,
-# helios-gst-rockchip-rk3588). It installs nginx with the RTMP module, nftables, the adaptive
-# bitrate encoders (helios-belacoder, helios-ceracoder), iw (for checking Wi-Fi by hand) and gpsd,
-# disables the stock nginx.service, loads Helios's firewall, and starts the stream daemon and
-# rtmp-ingest if helios.toml enables them.
+# helios-gst-rockchip-rk3588); on a Raspberry Pi 5, Raspberry Pi OS's FFmpeg and x264enc. It
+# installs nginx with the RTMP module, nftables, the adaptive bitrate encoders (helios-belacoder,
+# helios-ceracoder), iw (for checking Wi-Fi by hand) and gpsd, disables the stock nginx.service,
+# loads Helios's firewall, and starts the stream daemon and rtmp-ingest if helios.toml enables them.
 #
 # Each step can run again, so the service just retries on failure. At the end Helios runs, the
 # staging directory (which holds the device key) is shredded, and this service is disabled.
@@ -23,14 +23,22 @@ STAGE=/root/helios-provision
 . "$STAGE/settings.env"
 log() { echo "helios-firstboot: $*"; }
 
-# The board's SoC, from the device tree: the RK3588 (Orange Pi 5 Plus) gets helios-packages'
+# The board's SoC, from the device tree. The RK3588 (Orange Pi 5 Plus) gets helios-packages'
 # rk3588 component: the Rockchip MPP/RGA FFmpeg, and the Rockchip GStreamer plugin for the
-# adaptive bitrate encoders.
+# adaptive bitrate encoders. The BCM2712 (Raspberry Pi 5) has no hardware video encoder: it uses
+# Raspberry Pi OS's own FFmpeg (Raspberry Pi's patches, with libsrt, libx264 and libx265) and
+# GStreamer's x264enc for belacoder.
 components=main
 board_packages=()
-if tr '\0' '\n' </proc/device-tree/compatible 2>/dev/null | grep -qx 'rockchip,rk3588'; then
+soc=other
+compatible=$(tr '\0' '\n' </proc/device-tree/compatible 2>/dev/null || true)
+if grep -qx 'rockchip,rk3588' <<<"$compatible"; then
+    soc=rk3588
     components="main rk3588"
     board_packages+=(helios-ffmpeg-rk3588 helios-gst-rockchip-rk3588)
+elif grep -qx 'brcm,bcm2712' <<<"$compatible"; then
+    soc=bcm2712
+    board_packages+=(ffmpeg gstreamer1.0-plugins-ugly gstreamer1.0-tools)
 fi
 
 log "the Helios APT repository (helios-packages: $components)"
@@ -111,6 +119,10 @@ else
 # streams. An srtla:// destination bonds these uplinks: the board's own Ethernet and Wi-Fi ports,
 # whatever they're called, and any USB uplink, each once it has an address (LLD 3, section 5).
 srtla_uplinks = ["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]
+TOML
+    if [ "$soc" = rk3588 ]; then
+        log "low-bandwidth profile: hevc-480p (the RK3588's hardware HEVC encoder)"
+        cat >>/etc/helios/helios.toml <<TOML
 
 # A standard low-bandwidth profile for any source (test pattern, camera or RTMP): HEVC on the
 # board's hardware encoder through belacoder, scaled to 480p, adapting between 500 and 2000
@@ -126,6 +138,58 @@ max_bitrate_kbps = 2000
 scale = "848x480"
 audio = "aac"
 TOML
+    elif [ "$soc" = bcm2712 ]; then
+        log "software profiles: x264-480p, x264-720p and x264-1080p (no hardware video encoder)"
+        # These keys belong to [modules.stream], so they go right after its header.
+        awk '{ print } /^\[modules\.stream\]$/ {
+            print "# Raspberry Pi OS FFmpeg, no Rockchip GStreamer plugin (helios-firstboot)."
+            print "ffmpeg = \"/usr/bin/ffmpeg\""
+            print "gst_plugin_path = \"\""
+        }' /etc/helios/helios.toml >/etc/helios/helios.toml.new
+        mv /etc/helios/helios.toml.new /etc/helios/helios.toml
+        cat >>/etc/helios/helios.toml <<TOML
+
+# Standard profiles for a board without a hardware video encoder (the Raspberry Pi 5), for any
+# source: H.264 in software (GStreamer's x264enc) through belacoder, adapting to the uplinks.
+# x264-480p is the low-bandwidth one (about 450 MB an hour at 1000 kbit/s). Measured on the
+# Pi 5 (2026-11-26), libx264 (which x264enc uses) encodes 480p25 at 12.5x real time and 720p30
+# at 4.9x, and belacoder streamed 480p at about 40% of the CPU. Pick one with
+# heliosctl streams update ... --encoding-profile x264-480p.
+[modules.stream.profiles.x264-480p]
+video = "libx264"
+encoder = "belacoder"
+bitrate_mode = "adaptive"
+bitrate_kbps = 1000
+min_bitrate_kbps = 500
+max_bitrate_kbps = 2000
+scale = "848x480"
+audio = "aac"
+
+[modules.stream.profiles.x264-720p]
+video = "libx264"
+encoder = "belacoder"
+bitrate_mode = "adaptive"
+bitrate_kbps = 2500
+min_bitrate_kbps = 1000
+max_bitrate_kbps = 4000
+scale = "1280x720"
+audio = "aac"
+
+# 1080p30 from a camera that sends MJPEG (the Osmo Pocket 3 as a webcam): measured on the Pi 5
+# (2026-11-26) at a steady 30 fps live through srtla with about half the CPU (jpegdec +
+# x264enc). Only from MJPEG at 1080p: a test pattern or raw YUYV needs a colour conversion that
+# can't keep up, and the Pocket's own H.264 can't be captured on the Pi 5 (no buffer size).
+[modules.stream.profiles.x264-1080p]
+video = "libx264"
+encoder = "belacoder"
+bitrate_mode = "adaptive"
+bitrate_kbps = 6000
+min_bitrate_kbps = 3000
+max_bitrate_kbps = 6000
+audio = "aac"
+input = { format = "mjpeg", size = "1920x1080", fps = 30 }
+TOML
+    fi
 fi
 
 log "SSH: key-only login for $HELIOS_USER"
@@ -177,6 +241,14 @@ fi
 
 log "starting Helios"
 systemctl enable --now helios.service
+# What the helios package's postinst enables only on an upgrade of a device that already runs
+# Helios: source routing for bonded uplinks, and applying Wi-Fi networks set through Helios.
+for unit in helios-routes.service helios-wifi.path; do
+    if has_unit "$unit"; then
+        log "enabling $unit"
+        systemctl enable --now "$unit"
+    fi
+done
 
 log "removing the staged files"
 find "$STAGE" -type f -exec shred -u {} +

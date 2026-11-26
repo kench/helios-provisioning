@@ -130,16 +130,25 @@ power cut then could destroy it.
 ["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]`, so an `srtla://`
 destination bonds the board's own Ethernet and Wi-Fi ports (whatever they're called) as well as USB
 uplinks, each once it has an address and a default route. A port that gets a cable later joins by
-itself. `net:*` needs Helios 0.13.0 or later. It also adds a standard low-bandwidth profile,
-`hevc-480p`: HEVC through belacoder on the hardware encoder, scaled to 848x480, adaptive from 500 to
-2000 kbit/s (1000 to start), with AAC audio, for any source. Streaming stays off (`enabled` isn't
-set) until an operator turns it on, and a staged `helios.toml` that already has `[modules.stream]`
-is left alone.
+itself. `net:*` needs Helios 0.13.0 or later. It also adds standard profiles for any source (test
+pattern, camera or RTMP), through belacoder, adaptive, with AAC audio: on an RK3588, `hevc-480p`
+(HEVC on the hardware encoder, 848x480, 500 to 2000 kbit/s, 1000 to start); on a Raspberry Pi 5,
+which has no hardware video encoder, `x264-480p` (H.264 in software, the same range), `x264-720p`
+(1000 to 4000 kbit/s) and `x264-1080p` (3000 to 6000 kbit/s, for a camera that sends 1080p MJPEG,
+such as the Osmo Pocket 3), with Raspberry Pi OS's own FFmpeg (`/usr/bin/ffmpeg`). Streaming stays
+off (`enabled` isn't set) until an operator turns it on, and a staged `helios.toml` that already has
+`[modules.stream]` is left alone. First boot also enables `helios-routes` (source routing for bonded
+uplinks) and `helios-wifi.path`, which the helios package enables only on an upgrade.
 
-**Raspberry Pi 5 (to come):** Raspberry Pi OS initializes with cloud-init rather than Armbian's
-first-boot presets ([cloud-init on Raspberry Pi OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)),
-so the Pi needs its own path in `prepare-board.sh`: cloud-init configuration on the boot
-partition that creates the user and runs the same `helios-firstboot`.
+**Raspberry Pi 5:** Raspberry Pi OS initializes with cloud-init rather than Armbian's first-boot
+presets ([cloud-init on Raspberry Pi
+OS](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)), so `prepare-board.sh` doesn't
+handle it yet. The first Pi 5 (2026-11-26) was set up by hand: a cloud-init NoCloud seed in the boot
+partition (`user-data` with the operator and their SSH key, `meta-data`, `network-config`) plus an
+empty `ssh` file (cloud-init alone leaves SSH off; Raspberry Pi OS's `sshswitch` turns it on), then
+`provision-device.sh --target board` and this `helios-firstboot`, run over SSH with the stage in
+`/root/helios-provision`. Still to do: `prepare-board.sh` writing that seed and staging, and running
+`helios-firstboot` from cloud-init.
 
 ## Re-provisioning a board remotely
 
