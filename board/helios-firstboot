@@ -2,9 +2,10 @@
 # Sets up Helios on a Debian board (role transcoder) at first boot, from what prepare-board.sh
 # staged in /root/helios-provision (root only, 0700):
 #
-#   settings.env                    HELIOS_USER, HELIOS_HOSTNAME, APT_URL
+#   settings.env                    HELIOS_USER, HELIOS_CONSOLE_NAME, APT_URL
 #   helios-archive-keyring.gpg      the key of Helios's suite, stable (checked when staged)
 #   helios-packages-archive-keyring.gpg   the key of helios-packages' suite, trixie (checked)
+#   helios-console-archive-keyring.gpg    the key of helios-console's suite, console (checked)
 #   authorized_keys                 the operator's SSH key for HELIOS_USER
 #   tokens/, helios.toml, amazon-root-cas.pem   the device's SoftHSM2 token and config
 #
@@ -13,6 +14,8 @@
 # installs nginx with the RTMP module, nftables, the adaptive bitrate encoders (helios-belacoder,
 # helios-ceracoder), iw (for checking Wi-Fi by hand) and gpsd, disables the stock nginx.service,
 # loads Helios's firewall, and starts the stream daemon and rtmp-ingest if helios.toml enables them.
+# helios-console-setup (also from prepare-board.sh) adds the on-device console (LLD 13): its APT
+# suite, helios-console, Avahi and libnss-mdns, and the hostname helios-<HELIOS_CONSOLE_NAME>.
 #
 # Each step can run again, so the service just retries on failure. At the end Helios runs, the
 # staging directory (which holds the device key) is shredded, and this service is disabled.
@@ -231,13 +234,10 @@ sshd -t
 systemctl reload ssh || systemctl reload sshd || true
 passwd -l root >/dev/null
 
-log "hostname $HELIOS_HOSTNAME"
-hostnamectl set-hostname "$HELIOS_HOSTNAME"
-if grep -q '^127\.0\.1\.1' /etc/hosts; then
-    sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$HELIOS_HOSTNAME/" /etc/hosts
-else
-    printf '127.0.1.1\t%s\n' "$HELIOS_HOSTNAME" >>/etc/hosts
-fi
+log "the on-device console, and the hostname helios-$HELIOS_CONSOLE_NAME"
+# The staged helios.toml has [modules.web] (provision-device.sh), with the password's hash only.
+/usr/local/sbin/helios-console-setup --name "$HELIOS_CONSOLE_NAME" --apt-url "$APT_URL" \
+    --keyring "$STAGE/helios-console-archive-keyring.gpg"
 
 # Whether a [section] of the staged helios.toml has enabled = true.
 section_enabled() {

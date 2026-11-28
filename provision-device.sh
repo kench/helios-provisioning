@@ -22,7 +22,9 @@
 #      staging directory (which should be in tmpfs: it holds the device key);
 #   7. keeps a provisioning record outside the drive (--out): the thing name, certificate,
 #      challenge public key, the RegisterDevice body for the bootstrap service, and the PIN
-#      and SO PIN (mode 0600) until the device is registered;
+#      and SO PIN (mode 0600) until the device is registered. A board also gets its own
+#      console password (LLD 13): random, kept only in the record (console-password, 0600),
+#      with only its Argon2id hash in helios.toml's [modules.web];
 #   8. registers the device with the bootstrap service's admin API (register-device.sh), which
 #      then holds the PIN, and deletes the record's pin file;
 #   9. deletes the working copy of the token, which holds the device key.
@@ -32,7 +34,7 @@
 # iot:CreateThing, iot:CreateCertificateFromCsr, iot:AttachThingPrincipal, iot:AttachPolicy,
 # iot:DescribeEndpoint and execute-api:Invoke on RegisterDevice (the helios-provisioning role:
 # AWS_PROFILE=helios-provisioning), and an x86-64 build of helios (cargo build --release in
-# the helios repo).
+# the helios repo; for a board, with --features module-web, which hashes the console password).
 #
 # PINs are passed to softhsm2-util and pkcs11-tool as arguments, as the provisioning doc
 # does, so they are briefly visible in the process list. Run this on a single-user computer.
@@ -47,6 +49,8 @@ Usage: $0 --target scanner --drive DIR --mac MAC [--mac MAC ...] [options]
   --drive DIR         scanner: its USB drive (label MP_SD), mounted on this computer
   --stage DIR         board: an empty directory, preferably in tmpfs, for the token and config
   --role ROLE         board: transcoder (the scanner's role is scanner)
+  --console-name NAME board: its short name for the on-device console ([modules.web] name: 1 to
+                      56 lower-case letters, digits and -), published as helios-NAME.local
   --mac MAC           a built-in MAC address of the device (repeat for each adapter), for
                       the bootstrap service record
   --out DIR           where to keep the provisioning record (default: ./provisioned/<thing>)
@@ -82,6 +86,7 @@ TARGET=
 DRIVE=
 STAGE=
 ROLE=
+CONSOLE_NAME=
 MACS=()
 OUT=
 THING=
@@ -105,6 +110,7 @@ while [ $# -gt 0 ]; do
         --drive) DRIVE=${2:?}; shift 2 ;;
         --stage) STAGE=${2:?}; shift 2 ;;
         --role) ROLE=${2:?}; shift 2 ;;
+        --console-name) CONSOLE_NAME=${2:?}; shift 2 ;;
         --mac) MACS+=("$(echo "${2:?}" | tr 'A-F-' 'a-f:')"); shift 2 ;;
         --out) OUT=${2:?}; shift 2 ;;
         --thing-name) THING=${2:?}; shift 2 ;;
@@ -155,9 +161,14 @@ case $TARGET in
         esac
         [ -d "$STAGE" ] || die "$STAGE isn't a directory"
         [ -z "$(ls -A "$STAGE")" ] || die "$STAGE isn't empty"
+        [ -n "$CONSOLE_NAME" ] || { usage >&2; die "--console-name is required for --target board"; }
+        # Helios's rule for [modules.web] name; the hostname helios-NAME stays within 63.
+        [[ $CONSOLE_NAME =~ ^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$ ]] \
+            || die "--console-name must be 1 to 56 lower-case letters, digits and -, not starting or ending with -"
         ;;
     *) usage >&2; die "--target must be scanner or board" ;;
 esac
+[ "$TARGET" = board ] || [ -z "$CONSOLE_NAME" ] || die "--console-name is for --target board"
 for mac in "${MACS[@]}"; do
     [[ $mac =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || die "not a MAC address: $mac"
 done
@@ -169,6 +180,10 @@ for tool in softhsm2-util pkcs11-tool openssl python3 sha256sum; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
 command -v "$HELIOS" >/dev/null || die "helios not found (--helios PATH)"
+if [ "$TARGET" = board ]; then
+    "$HELIOS" web hash-password --help >/dev/null 2>&1 \
+        || die "$HELIOS has no web module, for the console password (cargo build --release --features module-web)"
+fi
 [ -f "$MODULE" ] || die "no SoftHSM2 module at $MODULE (--module PATH)"
 version=$(softhsm2-util --version)
 [ "$version" = 2.6.1 ] || echo "warning: SoftHSM2 $version here; the scanner has 2.6.1" >&2
@@ -370,6 +385,13 @@ TOML
     echo "token written to $MASTER"
 else
     echo "== Writing to $STAGE"
+    # The console password: 16 random bytes in lower-case base32 (26 characters, easy to type
+    # on a phone), kept only in the record. helios.toml gets its Argon2id hash, made by
+    # helios itself from stdin.
+    python3 -c 'import base64,os;print(base64.b32encode(os.urandom(16)).decode().rstrip("=").lower())' \
+        >"$OUT/console-password"
+    CONSOLE_HASH=$("$HELIOS" web hash-password --password-file - <"$OUT/console-password")
+    [[ $CONSOLE_HASH == "\$argon2id\$"* ]] || die "helios web hash-password didn't print a hash"
     cat "${ROOT_CAS[@]}" >"$STAGE/amazon-root-cas.pem"
     cat >"$STAGE/helios.toml" <<TOML
 # Written by provision-device.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ) for $THING ($ROLE).
@@ -417,6 +439,15 @@ enabled = true
 # says so; gpsd is installed at first boot.
 enabled = true
 $( [ -n "$GPS_DEVICE" ] && echo "device = \"$GPS_DEVICE\"" || echo '# device = "/dev/serial/by-id/..."   # a receiver gpsd doesn'"'"'t find by itself' )
+
+[modules.web]
+# The Helios console on the local network, with no internet (LLD 13): http://helios-$CONSOLE_NAME.local:8080/
+# (the board's hostname is helios-$CONSOLE_NAME). Plain HTTP, private and link-local addresses only.
+# The device password is in the provisioning record (console-password); this is its hash.
+enabled = true
+name = "$CONSOLE_NAME"
+listen = "0.0.0.0:8080"
+password_hash = "$CONSOLE_HASH"
 TOML
     cp -r "$WORK/tokens" "$STAGE/tokens"
     diff -r "$WORK/tokens" "$STAGE/tokens" >/dev/null || die "the token copy in $STAGE differs"
@@ -468,6 +499,7 @@ Record:  $OUT
   register-device.json  RegisterDevice body for the bootstrap admin API (without the PIN)
   $( $REGISTERED && echo "registered-device.json the record as registered (deviceId, no PIN)" || echo "pin                   the token's user PIN (0600) until the device is registered" )
   so-pin                the token's SO PIN (0600)
+$( [ "$TARGET" = board ] && echo "  console-password      the on-device console's password (0600): http://helios-$CONSOLE_NAME.local:8080/" )
   certificate.pem, challenge-key.pub.pem, csr.pem, thing-name$( $TEST_CERT || echo ", certificate-arn")
 
 Next: $( $REGISTERED || echo "register the device (register-device.sh), then " )$( [ "$TARGET" = scanner ] && echo "put the drive back in

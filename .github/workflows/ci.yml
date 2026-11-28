@@ -40,7 +40,7 @@ jobs:
       - name: Shellcheck
         run: |
           set -eu
-          scripts=$(git ls-files '*.sh' board/helios-firstboot)
+          scripts=$(git ls-files '*.sh' board/helios-firstboot board/helios-console-setup)
           echo "$scripts"
           shellcheck -x --severity=style $scripts
 
@@ -55,7 +55,7 @@ jobs:
         run: |
           set -eu
           status=0
-          bad_paths=$(git ls-files | grep -E '(^|/)(provisioned|tokens|pkcs11-provider)/|\.(pem|key|p12|pfx|ttf|otf|deb)$|(^|/)(pin|so-pin|user-password)$|helios-diag' || true)
+          bad_paths=$(git ls-files | grep -E '(^|/)(provisioned|tokens|pkcs11-provider)/|\.(pem|key|p12|pfx|ttf|otf|deb)$|(^|/)(pin|so-pin|user-password|console-password)$|helios-diag' || true)
           if [ -n "$bad_paths" ]; then
             echo "::error::files that never belong in this repository:"; echo "$bad_paths"; status=1
           fi
