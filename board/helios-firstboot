@@ -14,6 +14,8 @@
 # installs nginx with the RTMP module, nftables, the adaptive bitrate encoders (helios-belacoder,
 # helios-ceracoder), iw (for checking Wi-Fi by hand) and gpsd, disables the stock nginx.service,
 # loads Helios's firewall, and starts the stream daemon and rtmp-ingest if helios.toml enables them.
+# helios-storage-setup (from prepare-board.sh) runs first: ordered mode for an ext4 root and no
+# long commit interval, and the APT lists check before apt-daily's updates (power cuts).
 # helios-console-setup (also from prepare-board.sh) adds the on-device console (LLD 13): its APT
 # suite, helios-console, Avahi and libnss-mdns, and the hostname helios-<HELIOS_CONSOLE_NAME>.
 #
@@ -43,6 +45,9 @@ elif grep -qx 'brcm,bcm2712' <<<"$compatible"; then
     soc=bcm2712
     board_packages+=(ffmpeg gstreamer1.0-plugins-ugly gstreamer1.0-tools)
 fi
+
+log "storage that survives power cuts"
+/usr/local/sbin/helios-storage-setup
 
 log "the Helios APT repository (helios-packages: $components)"
 # Two suites, each with its own key: stable (Helios, from kench/helios) and trixie (board

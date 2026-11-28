@@ -1,0 +1,72 @@
+#!/bin/bash
+# Checks APT's package lists against their InRelease files, as root, and removes any that don't
+# match, so the next apt-get update downloads them again. apt-daily.service runs it first
+# (helios-storage-setup's drop-in).
+#
+# Why: apt checks a list's hash only when it downloads it. A list that a power cut left with the
+# wrong contents stays as it is: the server says the index hasn't changed, so apt keeps the bad
+# file, every update and upgrade fails ("Problem parsing dependency ..."), and unattended-upgrades
+# installs nothing until someone deletes it (the Orange Pi, 2026-11-28).
+#
+# A list InRelease doesn't name is left alone. An InRelease with no SHA256 list goes, with its
+# lists. It never fails: apt-daily goes on either way.
+set -uo pipefail
+
+LISTS=/var/lib/apt/lists
+log() { echo "helios-apt-lists-check: $*"; }
+
+[ "$(id -u)" = 0 ] || { log "run it as root"; exit 0; }
+# Not while apt or dpkg runs (a process has one of their lock files open): an update in
+# progress replaces these files itself.
+if [ -n "$(find /proc/[0-9]*/fd -lname "$LISTS/lock" -o -lname /var/lib/dpkg/lock-frontend \
+    2>/dev/null | head -1)" ]; then
+    log "apt or dpkg is running; not checking"
+    exit 0
+fi
+
+shopt -s nullglob
+checked=0
+removed=0
+for release in "$LISTS"/*_InRelease; do
+    prefix=${release%InRelease}
+    # The signed part's SHA256 entries: " <hash> <size> <path>", until the next field.
+    declare -A hashes=() sizes=()
+    while read -r hash size path; do
+        hashes[$path]=$hash
+        sizes[$path]=$size
+    done < <(awk '/^SHA256:/ { on = 1; next } on && /^ / { print $1, $2, $3; next } on { exit }' "$release")
+    if [ ${#hashes[@]} -eq 0 ]; then
+        log "$(basename "$release") has no SHA256 list: removing it and its lists"
+        rm -f -- "$prefix"*
+        removed=$((removed + 1))
+        unset hashes sizes
+        continue
+    fi
+    for file in "$prefix"*; do
+        name=${file#"$prefix"}
+        case $name in InRelease | Release | Release.gpg) continue ;; esac
+        # apt names a list after its path, with / as _ (and a _ in the path as %5f).
+        path=${name//_//}
+        path=${path//%5f/_}
+        want=${hashes[$path]:-}
+        [ -n "$want" ] || continue
+        checked=$((checked + 1))
+        if [ "$(stat -c %s -- "$file")" = "${sizes[$path]}" ] \
+            && [ "$(sha256sum -- "$file" | cut -d' ' -f1)" = "$want" ]; then
+            continue
+        fi
+        log "$name doesn't match $(basename "$release"): removing it"
+        rm -f -- "$file"
+        removed=$((removed + 1))
+    done
+    unset hashes sizes
+done
+
+if [ "$removed" -gt 0 ]; then
+    # Built from the lists; apt builds them again.
+    rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
+    log "removed $removed of the lists (they're downloaded again next)"
+else
+    log "$checked lists match"
+fi
+exit 0

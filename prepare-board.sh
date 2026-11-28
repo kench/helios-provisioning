@@ -18,13 +18,14 @@
 #        user, the password's SHA-512 hash only and the SSH key; meta-data; network-config with
 #        DHCP on eth0), and an empty ssh file there, which Raspberry Pi OS needs to start SSH;
 #   3. stages the token, config, the operator's SSH key and the APT suites' signing keys in
-#      /root/helios-provision (0700), and installs helios-firstboot, helios-console-setup
-#      (board/) and the first boot's service.
+#      /root/helios-provision (0700), and installs helios-firstboot, helios-console-setup,
+#      helios-storage-setup, helios-apt-lists-check (board/) and the first boot's service.
 #      Armbian starts it from /root/provisioning.sh after its own setup; on Raspberry Pi OS the
 #      service is enabled on the card and runs after cloud-init;
-#   4. at first boot, helios-firstboot adds the Helios APT repository, installs helios and
-#      unattended-upgrades, installs the token and config, turns SSH to key-only with no root
-#      login, sets up the on-device console (helios-console, Avahi, the hostname helios-NAME),
+#   4. at first boot, helios-firstboot makes the storage safer for power cuts (ordered mode,
+#      no long commit interval, the APT lists check), adds the Helios APT repository, installs
+#      helios and unattended-upgrades, installs the token and config, turns SSH to key-only with
+#      no root login, sets up the on-device console (helios-console, Avahi, the hostname helios-NAME),
 #      starts Helios, and shreds the staged files.
 #
 # Run it with the card's partitions mounted. Files on the card are written with sudo; everything
@@ -277,7 +278,7 @@ $SUDO install -d -m 0700 "${owner[@]}" "$ROOTFS/root/helios-provision"
 $SUDO cp -r "$S/." "$ROOTFS/root/helios-provision/"
 [ -n "$SUDO" ] && $SUDO chown -R root:root "$ROOTFS/root/helios-provision"
 $SUDO chmod -R u=rwX,go= "$ROOTFS/root/helios-provision"
-for script in helios-firstboot helios-console-setup; do
+for script in helios-firstboot helios-console-setup helios-storage-setup helios-apt-lists-check; do
     $SUDO install -D -m 0755 "${owner[@]}" "$HERE/board/$script" "$ROOTFS/usr/local/sbin/$script"
 done
 $SUDO install -D -m 0644 "${owner[@]}" "$HERE/board/helios-firstboot.service" \
