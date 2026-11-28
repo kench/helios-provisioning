@@ -8,7 +8,8 @@
 #   2. lets unattended-upgrades install helios-console releases;
 #   3. sets the hostname to helios-<name>, so Avahi answers helios-<name>.local;
 #   4. with --web-config, adds that [modules.web] section to /etc/helios/helios.toml if it has
-#      none (at first boot the staged helios.toml has it already);
+#      none (at first boot the staged helios.toml has it already); with --replace-password-hash
+#      too, a section already there gets that section's password_hash instead (a new password);
 #   5. publishes the console with DNS-SD (the helios package's Avahi file, copied to
 #      /etc/avahi/services/), starts Avahi, and restarts Helios if it's running.
 #
@@ -24,6 +25,9 @@ Usage: $0 --name NAME --apt-url URL --keyring FILE [--web-config FILE]
   --apt-url URL       the Helios APT repository
   --keyring FILE      the console suite's public key, binary (gpg --dearmor)
   --web-config FILE   a [modules.web] section to add to /etc/helios/helios.toml if it has none
+  --replace-password-hash
+                      if helios.toml has [modules.web] already, set its password_hash to the
+                      one in --web-config (a new console password)
 USAGE
 }
 
@@ -37,12 +41,14 @@ NAME=
 APT_URL=
 KEYRING=
 WEB_CONFIG=
+REPLACE_HASH=false
 while [ $# -gt 0 ]; do
     case $1 in
         --name) NAME=${2:?}; shift 2 ;;
         --apt-url) APT_URL=${2:?}; shift 2 ;;
         --keyring) KEYRING=${2:?}; shift 2 ;;
         --web-config) WEB_CONFIG=${2:?}; shift 2 ;;
+        --replace-password-hash) REPLACE_HASH=true; shift ;;
         -h | --help) usage; exit 0 ;;
         *) usage >&2; die "unknown option: $1" ;;
     esac
@@ -55,6 +61,7 @@ done
 [[ $APT_URL =~ ^https:// ]] || die "--apt-url must be https://"
 [ -f "$KEYRING" ] || die "no keyring at $KEYRING"
 [ -z "$WEB_CONFIG" ] || [ -f "$WEB_CONFIG" ] || die "no file at $WEB_CONFIG"
+! $REPLACE_HASH || [ -n "$WEB_CONFIG" ] || die "--replace-password-hash needs --web-config"
 [ -f /etc/helios/helios.toml ] || die "no /etc/helios/helios.toml: is Helios set up?"
 helios web hash-password --help >/dev/null 2>&1 \
     || die "this board's Helios has no web module; upgrade the helios package first"
@@ -85,7 +92,20 @@ else
     printf '127.0.1.1\t%s\n' "$HOST" >>/etc/hosts
 fi
 
-if grep -q '^[[:space:]]*\[modules\.web\]' /etc/helios/helios.toml; then
+if grep -q '^[[:space:]]*\[modules\.web\]' /etc/helios/helios.toml && $REPLACE_HASH; then
+    log "a new console password: replacing [modules.web] password_hash"
+    hash=$(sed -n 's/^password_hash = "\(.*\)"$/\1/p' "$WEB_CONFIG")
+    # A PHC string: $argon2id$v=..$m=..,t=..,p=..$<salt>$<hash>, base64 without quotes.
+    [[ $hash =~ ^\$argon2id\$[A-Za-z0-9=,$+/]+$ ]] || die "$WEB_CONFIG has no Argon2id password_hash"
+    awk -v hash="$hash" '
+        /^[[:space:]]*\[/ { web = ($0 ~ /^[[:space:]]*\[modules\.web\][[:space:]]*(#.*)?$/) }
+        web && /^[[:space:]]*password_hash[[:space:]]*=/ { print "password_hash = \"" hash "\""; done = 1; next }
+        { print }
+        END { exit !done }' /etc/helios/helios.toml >/etc/helios/helios.toml.new \
+        || { rm -f /etc/helios/helios.toml.new; die "[modules.web] has no password_hash line to replace"; }
+    chmod --reference=/etc/helios/helios.toml /etc/helios/helios.toml.new
+    mv /etc/helios/helios.toml.new /etc/helios/helios.toml
+elif grep -q '^[[:space:]]*\[modules\.web\]' /etc/helios/helios.toml; then
     log "helios.toml already has [modules.web], left alone"
 elif [ -n "$WEB_CONFIG" ]; then
     log "adding [modules.web] to helios.toml"
