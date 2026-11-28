@@ -1,0 +1,90 @@
+#!/bin/bash
+# Makes a Debian board's storage safer when its power is cut, as root. helios-firstboot runs it
+# first, and add-storage-safety.sh runs it on a board that's already running. Every step can
+# run again:
+#
+#   1. the root filesystem, if it's ext4:
+#      - removes the superblock's default mount option journal_data_writeback (tune2fs), so it's
+#        mounted in ordered mode from the next boot: a file's contents reach the card before its
+#        new name and size do. Armbian sets writeback, which after a power cut can leave a file
+#        with the right name and the wrong contents (a package list and the device's token, on
+#        the Orange Pi);
+#      - removes a commit= option from / in /etc/fstab (Armbian's commit=120: two minutes of
+#        changes waiting in memory), back to ext4's 5 seconds, and remounts / with commit=5 now;
+#   2. installs the APT lists check: helios-apt-lists-check (next to this script, or already in
+#      /usr/local/sbin), run by apt-daily.service before each update, which removes package lists
+#      that don't match their InRelease so they're downloaded again.
+#
+# Ordered mode takes effect at the next boot (a mounted filesystem keeps its data mode).
+set -euo pipefail
+
+log() { echo "helios-storage-setup: $*"; }
+die() {
+    echo "helios-storage-setup: $*" >&2
+    exit 1
+}
+
+case ${1:-} in
+    -h | --help)
+        echo "Usage: $0 (no options; run it as root)"
+        exit 0
+        ;;
+    "") ;;
+    *) die "unknown option: $1" ;;
+esac
+[ "$(id -u)" = 0 ] || die "run it as root"
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+fstype=$(findmnt -no FSTYPE /)
+device=$(findmnt -no SOURCE /)
+if [ "$fstype" = ext4 ] && [ -b "$device" ]; then
+    if tune2fs -l "$device" | grep -q '^Default mount options:.*journal_data_writeback'; then
+        log "$device: ordered mode from the next boot (removing journal_data_writeback)"
+        tune2fs -o ^journal_data_writeback "$device" >/dev/null
+    else
+        log "$device: no journal_data_writeback, left alone"
+    fi
+    if grep -q 'data=writeback' /proc/cmdline /etc/fstab; then
+        log "warning: data=writeback is still set in /etc/fstab or the kernel command line"
+    fi
+    # The fstab line for /: drop its commit= option (and a "defaults" left alone).
+    if awk '!/^[[:space:]]*#/ && $2 == "/" && $4 ~ /(^|,)commit=/ { found = 1 } END { exit !found }' /etc/fstab; then
+        log "/etc/fstab: removing commit= from /"
+        awk 'BEGIN { OFS = "\t" }
+            !/^[[:space:]]*#/ && $2 == "/" && $4 ~ /(^|,)commit=/ {
+                n = split($4, opts, ","); out = ""
+                for (i = 1; i <= n; i++) if (opts[i] !~ /^commit=/) out = out (out == "" ? "" : ",") opts[i]
+                $4 = (out == "" ? "defaults" : out)
+            }
+            { print }' /etc/fstab >/etc/fstab.new
+        chmod --reference=/etc/fstab /etc/fstab.new
+        mv /etc/fstab.new /etc/fstab
+        systemctl daemon-reload
+    else
+        log "/etc/fstab: no commit= on /, left alone"
+    fi
+    if findmnt -no OPTIONS / | grep -q 'commit='; then
+        log "remounting / with commit=5"
+        mount -o remount,commit=5 /
+    fi
+else
+    log "/ is $fstype on $device, not ext4 on a block device: left alone"
+fi
+
+log "the APT lists check"
+check=$HERE/helios-apt-lists-check
+[ -f "$check" ] || check=/usr/local/sbin/helios-apt-lists-check
+[ -f "$check" ] || die "no helios-apt-lists-check next to $0 or in /usr/local/sbin"
+[ "$check" = /usr/local/sbin/helios-apt-lists-check ] \
+    || install -D -m 0755 "$check" /usr/local/sbin/helios-apt-lists-check
+install -d -m 0755 /etc/systemd/system/apt-daily.service.d
+cat >/etc/systemd/system/apt-daily.service.d/50-helios-lists-check.conf <<CONF
+# Written by helios-storage-setup: package lists that don't match their InRelease (a power cut)
+# are removed before the update, which downloads them again.
+[Service]
+ExecStartPre=-/usr/local/sbin/helios-apt-lists-check
+CONF
+systemctl daemon-reload
+/usr/local/sbin/helios-apt-lists-check
+sync
+log "done"

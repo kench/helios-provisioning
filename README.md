@@ -13,7 +13,8 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
 | `prepare-board.sh` | Puts a board's staged files on a flashed Armbian or Raspberry Pi OS SD card |
 | `add-console.sh` | Adds the on-device console to a board that's already running, over SSH |
-| `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service; `helios-console-setup` |
+| `add-storage-safety.sh` | Makes a running board's storage safer for power cuts, over SSH |
+| `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service; `helios-console-setup`; `helios-storage-setup` and `helios-apt-lists-check` |
 | `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
 | `keys/` | The public keys of the Helios APT repository's three suites (`prepare-board.sh` checks their fingerprints) |
 
@@ -205,6 +206,32 @@ HostKeyAlias=...` or update `known_hosts` if you reach it by name. It can run ag
 the new password in the record as `console-password.new`, replaces the hash in the board's
 `[modules.web]` and restarts Helios (which signs everyone out), and only then moves it over
 `console-password`. If the run fails part way, the board may have either one.
+
+## Storage that survives power cuts
+
+The boards lose power without shutting down, and Armbian's defaults for its ext4 root
+(`journal_data_writeback` in the superblock, `commit=120` in `/etc/fstab`) let a power cut leave
+a file with the right name and the wrong contents. That broke the Orange Pi's token
+(2026-11-22) and one of its APT package lists (2026-11-28: "Problem parsing dependency", and
+no upgrades until the list was deleted). At first boot `helios-storage-setup`:
+
+- removes `journal_data_writeback` with `tune2fs`, so the root is mounted in ordered mode from the
+  next boot (a file's contents reach the card before its new name and size), and removes
+  `commit=` from `/` in `/etc/fstab` (ext4's 5 seconds), remounting with `commit=5` at once;
+- installs `helios-apt-lists-check` and a drop-in that runs it before each of `apt-daily.service`'s
+  updates: lists that don't match their `InRelease` hashes are removed and downloaded again.
+  apt itself checks a list only when it downloads it, so it would keep a bad one.
+
+Raspberry Pi OS already uses ordered mode with no `commit=`, so on the Pi 5 only the APT check
+changes. For a board that's already running, with the owner's OK for each:
+
+```sh
+./add-storage-safety.sh --host <you>@<board> --record provisioned/t-...
+```
+
+It copies both scripts to a temporary folder on the board and runs the setup with sudo (the
+record's `user-password` on stdin, `--sudo-password-file` for another file). Ordered mode
+applies from the board's next boot. It can run again.
 
 ## Re-provisioning a board remotely
 

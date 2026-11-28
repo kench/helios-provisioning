@@ -40,7 +40,8 @@ jobs:
       - name: Shellcheck
         run: |
           set -eu
-          scripts=$(git ls-files '*.sh' board/helios-firstboot board/helios-console-setup)
+          scripts=$(git ls-files '*.sh' board/helios-firstboot board/helios-console-setup \
+            board/helios-storage-setup board/helios-apt-lists-check)
           echo "$scripts"
           shellcheck -x --severity=style $scripts
 
