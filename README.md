@@ -12,12 +12,13 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | `update-device-token.sh` | Re-provisioning: the new token's PIN and challenge key on an existing record |
 | `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
 | `prepare-board.sh` | Puts a board's staged files on a flashed Armbian or Raspberry Pi OS SD card |
-| `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service |
+| `add-console.sh` | Adds the on-device console to a board that's already running, over SSH |
+| `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service; `helios-console-setup` |
 | `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
-| `keys/` | The public keys of the Helios APT repository's two suites (`prepare-board.sh` checks their fingerprints) |
+| `keys/` | The public keys of the Helios APT repository's three suites (`prepare-board.sh` checks their fingerprints) |
 
 **Never in git** (`.gitignore`, and CI refuses them): provisioning records (`provisioned/`, which
-hold SO PINs, user passwords and certificates), tokens, private keys, the licensed Roobert TW
+hold SO PINs, user and console passwords and certificates), tokens, private keys, the licensed Roobert TW
 Bold font, the scanner's diagnostic dumps, vendor software, and downloaded packages such as an
 unpacked `pkcs11-provider/`.
 
@@ -81,13 +82,16 @@ Decided 2026-11-21: boards are provisioned on this computer like the scanner, th
 image is flashed and then edited, and the operator logs in as a named sudo user with an SSH key.
 
 1. Flash Armbian to the SD card and mount its root partition (for example `/media/$USER/armbi_root`).
-2. Prepare it (Helios must already be published to the APT repository):
+2. Prepare it (Helios and helios-console must already be published to the APT repository):
 
    ```sh
    AWS_PROFILE=helios-provisioning ./prepare-board.sh --rootfs /media/$USER/armbi_root \
        --role transcoder --mac <board's Ethernet MAC> --user <your login> \
-       --helios ../helios/target/release/helios
+       --console-name <short name> --helios ../helios/target/release/helios
    ```
+
+   `--helios` must be built with `cargo build --release --features module-web`: it hashes the
+   board's console password (see **On-device console** below).
 
    It provisions the board (token staged in tmpfs), checks the APT key's fingerprint, and
    writes with sudo: Armbian's first-boot presets (`/root/.not_logged_in_yet`: your user with a
@@ -104,7 +108,7 @@ and `bootfs`), and pass the boot partition too:
 ```sh
 AWS_PROFILE=helios-provisioning ./prepare-board.sh --rootfs /media/$USER/rootfs \
     --bootfs /media/$USER/bootfs --role transcoder --mac <eth0 MAC> --mac <wlan0 MAC> \
-    --user <your login> --helios ../helios/target/release/helios
+    --user <your login> --console-name <short name> --helios ../helios/target/release/helios
 ```
 
 Instead of Armbian's presets it writes a cloud-init NoCloud seed to the boot partition:
@@ -122,7 +126,8 @@ for Helios, `trixie` for kench/helios-packages; `prepare-board.sh` checks both f
 installed `helios`, `helios-srtla-send` and `unattended-upgrades` (daily,
 for both suites); installed the token in `/var/lib/helios/softhsm/tokens`
 (`helios`, 0700), `/etc/helios/helios.toml`, the CAs and `softhsm2.conf`; made SSH key-only with
-no root login and locked root's password; set the hostname (default: the thing name); started
+no root login and locked root's password; set up the on-device console and the hostname
+`helios-<console name>` (below); started
 `helios.service`; and shredded the staged files. The board's MAC addresses are needed for the
 bootstrap registration: read them from the board's label, or boot the stock image once and run
 `ip link`.
@@ -163,6 +168,38 @@ total, and a camera that charges from USB (the Osmo Pocket 3) trips over-current
 `usb_max_current_enable=1` is set in `config.txt`. The Pocket's own H.264 can't be captured on the
 Pi 5 (the driver gets no buffer size): use its MJPEG with `x264-1080p`.
 
+**On-device console** (LLD 13): every board serves the Helios console itself, for a phone or
+laptop on the same network with no internet, at `http://helios-<name>.local:8080/` (plain HTTP;
+Helios's firewall lets only private and link-local addresses reach port 8080, so use it on
+networks you trust). `--console-name` is the board's short name (1 to 56 lower-case letters,
+digits and `-`, such as `pocket`), and the board's hostname is `helios-<name>`, so Avahi answers
+that `.local` name by itself. `provision-device.sh` makes one random password per board (16
+bytes, 26 lower-case base32 characters), keeps it only in the record as `console-password`
+(0600), and writes `[modules.web]` with its Argon2id hash (from `helios web hash-password`, on
+stdin) into the staged `helios.toml`. At first boot `helios-console-setup` adds the
+helios-console suite (`console`, `signed-by` its own key, checked like the others), installs
+`avahi-daemon`, `libnss-mdns` and `helios-console` (unattended-upgrades covers that suite too),
+sets the hostname, and copies the helios package's DNS-SD file to `/etc/avahi/services/`.
+
+## Adding the console to a running board
+
+For a board provisioned before the console (the Orange Pi and the Pi 5): with the owner's OK for
+each board, and once the board runs a Helios release with the web module (it comes from the
+`stable` suite by itself):
+
+```sh
+./add-console.sh --host <you>@<board> --record provisioned/t-... --console-name <short name> \
+    --helios ../helios/target/release/helios
+```
+
+It makes `console-password` in the board's record (or uses the one there), copies
+`helios-console-setup`, the console suite's key and a `[modules.web]` section with the hash to a
+temporary folder on the board, and runs the setup with sudo: the record's `user-password` goes
+to `sudo -S` on stdin (`--sudo-password-file` for another file). The setup does what first boot
+does, adds `[modules.web]` to `/etc/helios/helios.toml` if it has none, restarts Helios, and
+removes the folder. The board's hostname becomes `helios-<name>`, so add `--ssh-option
+HostKeyAlias=...` or update `known_hosts` if you reach it by name. It can run again.
+
 ## Re-provisioning a board remotely
 
 For a board whose token is lost or damaged (SoftHSM: "Token integrity check failed", Helios:
@@ -180,12 +217,13 @@ helios-cloud with SetDevicePin and PutChallengeKey (helios-cloud #22).
    ```sh
    STAGE=$(mktemp -d /dev/shm/helios-stage.XXXXXXXX); chmod 0700 "$STAGE"
    AWS_PROFILE=helios-provisioning ./provision-device.sh --target board --stage "$STAGE" \
-       --role transcoder --mac <a board MAC> --thing-name t-... \
+       --role transcoder --mac <a board MAC> --console-name <its console name> --thing-name t-... \
        --out provisioned/t-...-reprovisioned-$(date +%F) \
        --helios ../helios/target/release/helios --no-register
    ```
 
-   `--mac` only fills in the record's RegisterDevice body, which isn't used. The stage holds the
+   `--mac` only fills in the record's RegisterDevice body, which isn't used; the staged
+   `helios.toml` and the new record's `console-password` aren't used either (only the token is). The stage holds the
    only copy of the new device key until step 4: if this computer reboots, start again (and
    deactivate the certificate that run made).
 3. **Point the record at the new token**, before the board sees it (the board fetches its PIN at

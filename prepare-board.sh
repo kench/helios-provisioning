@@ -7,7 +7,8 @@
 #     partition, --bootfs.
 #
 #   1. provisions the device on this computer (provision-device.sh --target board): SoftHSM2
-#      token with the device key and certificate, helios.toml, registration with the bootstrap
+#      token with the device key and certificate, helios.toml (with [modules.web] and the hash
+#      of a new console password, kept in the record), registration with the bootstrap
 #      service. The token is staged in tmpfs, never on this computer's disk;
 #   2. writes the OS's first-boot setup for the operator's user, with a random password (kept
 #      only in the provisioning record, for sudo) and US Pacific time:
@@ -16,13 +17,15 @@
 #      - Raspberry Pi OS: a cloud-init NoCloud seed in the boot partition (user-data with the
 #        user, the password's SHA-512 hash only and the SSH key; meta-data; network-config with
 #        DHCP on eth0), and an empty ssh file there, which Raspberry Pi OS needs to start SSH;
-#   3. stages the token, config, the operator's SSH key and the APT repository's signing key in
-#      /root/helios-provision (0700), and installs helios-firstboot (board/) and its service.
+#   3. stages the token, config, the operator's SSH key and the APT suites' signing keys in
+#      /root/helios-provision (0700), and installs helios-firstboot, helios-console-setup
+#      (board/) and the first boot's service.
 #      Armbian starts it from /root/provisioning.sh after its own setup; on Raspberry Pi OS the
 #      service is enabled on the card and runs after cloud-init;
 #   4. at first boot, helios-firstboot adds the Helios APT repository, installs helios and
 #      unattended-upgrades, installs the token and config, turns SSH to key-only with no root
-#      login, sets the hostname, starts Helios, and shreds the staged files.
+#      login, sets up the on-device console (helios-console, Avahi, the hostname helios-NAME),
+#      starts Helios, and shreds the staged files.
 #
 # Run it with the card's partitions mounted. Files on the card are written with sudo; everything
 # else runs as you, with your AWS profile for the provisioning (AWS_PROFILE=helios-provisioning).
@@ -32,7 +35,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
     cat <<USAGE
-Usage: $0 --rootfs DIR [--bootfs DIR] --role ROLE --mac MAC [--mac MAC ...] --user NAME [options]
+Usage: $0 --rootfs DIR [--bootfs DIR] --role ROLE --mac MAC [--mac MAC ...] --user NAME
+       --console-name NAME [options]
 
   --rootfs DIR        the card's root filesystem, mounted on this computer
   --bootfs DIR        Raspberry Pi OS: the card's boot partition (bootfs), mounted
@@ -40,7 +44,8 @@ Usage: $0 --rootfs DIR [--bootfs DIR] --role ROLE --mac MAC [--mac MAC ...] --us
   --mac MAC           a built-in MAC address of the board (repeat for each adapter)
   --user NAME         the operator's login on the board (sudo, SSH key only)
   --ssh-key FILE      the operator's public SSH key (default: the first ED25519 key in ssh-agent)
-  --hostname NAME     the board's hostname (default: the thing name in lower case)
+  --console-name NAME the board's short name (1 to 56 lower-case letters, digits and -): its
+                      hostname is helios-NAME and its console http://helios-NAME.local:8080/
   --apt-url URL       the Helios APT repository (default: the HeliosCloud stack's AptRepositoryUrl)
   --apt-key FILE      its stable suite's public key (default: keys/helios-archive-keyring.asc)
   --apt-fingerprint FPR
@@ -50,12 +55,17 @@ Usage: $0 --rootfs DIR [--bootfs DIR] --role ROLE --mac MAC [--mac MAC ...] --us
                       keys/helios-packages-archive-keyring.asc)
   --apt-packages-fingerprint FPR
                       its expected fingerprint (default: the Helios packages archive key)
+  --apt-console-key FILE
+                      the console suite's public key, for helios-console (default:
+                      keys/helios-console-archive-keyring.asc)
+  --apt-console-fingerprint FPR
+                      its expected fingerprint (default: the Helios console archive key)
   --replace           replace a staging directory already on the card
   --no-sudo           testing only: write the card's files without sudo (a fake rootfs you own)
 
 Provisioning options passed to provision-device.sh: --out, --thing-name, --policy, --region,
---role-alias, --helios, --module, --pkcs11-provider, --bootstrap-url, --gps-device,
---no-register, --test-certificate.
+--role-alias, --helios (built with --features module-web), --module, --pkcs11-provider,
+--bootstrap-url, --gps-device, --no-register, --test-certificate.
 USAGE
 }
 
@@ -70,13 +80,15 @@ ROLE=
 MACS=()
 OPERATOR=
 SSH_KEY=
-HOSTNAME_SET=
+CONSOLE_NAME=
 # The HeliosCloud stack's AptRepositoryUrl output, and the key the release workflow signs with.
 APT_URL=https://d3uw6813xlr5jy.cloudfront.net
 APT_KEY=$HERE/keys/helios-archive-keyring.asc
 APT_FINGERPRINT=3C198366ACA31653AA13DE3F92830B57A7159C14
 APT_PACKAGES_KEY=$HERE/keys/helios-packages-archive-keyring.asc
 APT_PACKAGES_FINGERPRINT=328F19E1F0AAA7B143E1017F7135FAE9F8FE4181
+APT_CONSOLE_KEY=$HERE/keys/helios-console-archive-keyring.asc
+APT_CONSOLE_FINGERPRINT=FCA901E105CA7CD0C1E7296BCF9ADD45AB532326
 REPLACE=false
 SUDO=sudo
 PASS=()
@@ -91,12 +103,14 @@ while [ $# -gt 0 ]; do
         --mac) MACS+=("${2:?}"); shift 2 ;;
         --user) OPERATOR=${2:?}; shift 2 ;;
         --ssh-key) SSH_KEY=${2:?}; shift 2 ;;
-        --hostname) HOSTNAME_SET=${2:?}; shift 2 ;;
+        --console-name) CONSOLE_NAME=${2:?}; shift 2 ;;
         --apt-url) APT_URL=${2:?}; shift 2 ;;
         --apt-key) APT_KEY=${2:?}; shift 2 ;;
         --apt-fingerprint) APT_FINGERPRINT=${2:?}; shift 2 ;;
         --apt-packages-key) APT_PACKAGES_KEY=${2:?}; shift 2 ;;
         --apt-packages-fingerprint) APT_PACKAGES_FINGERPRINT=${2:?}; shift 2 ;;
+        --apt-console-key) APT_CONSOLE_KEY=${2:?}; shift 2 ;;
+        --apt-console-fingerprint) APT_CONSOLE_FINGERPRINT=${2:?}; shift 2 ;;
         --replace) REPLACE=true; shift ;;
         --no-sudo) SUDO=; shift ;;
         --out) OUT=${2:?}; shift 2 ;;
@@ -115,6 +129,11 @@ done
 [ -n "$ROOTFS" ] || { usage >&2; die "--rootfs is required"; }
 [ -n "$OPERATOR" ] || { usage >&2; die "--user is required"; }
 [[ $OPERATOR =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "not a valid user name: $OPERATOR"
+[ -n "$CONSOLE_NAME" ] || { usage >&2; die "--console-name is required"; }
+# Helios's rule for [modules.web] name; the hostname helios-NAME stays within 63 characters.
+[[ $CONSOLE_NAME =~ ^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$ ]] \
+    || die "--console-name must be 1 to 56 lower-case letters, digits and -, not starting or ending with -"
+HOST=helios-$CONSOLE_NAME
 case $ROLE in
     transcoder) ;;
     *) usage >&2; die "--role must be transcoder" ;;
@@ -152,7 +171,7 @@ else
 fi
 [[ $key =~ ^(ssh-ed25519|ecdsa-sha2-nistp[0-9]+|ssh-rsa)\  ]] || die "not a public SSH key: $key"
 
-# The two suites' keys: stable (Helios) and trixie (helios-packages).
+# The three suites' keys: stable (Helios), trixie (helios-packages) and console (helios-console).
 check_key() {
     [ -f "$1" ] || die "no APT signing key at $1"
     fpr=$(gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }')
@@ -160,6 +179,7 @@ check_key() {
 }
 check_key "$APT_KEY" "$APT_FINGERPRINT"
 check_key "$APT_PACKAGES_KEY" "$APT_PACKAGES_FINGERPRINT"
+check_key "$APT_CONSOLE_KEY" "$APT_CONSOLE_FINGERPRINT"
 [[ $APT_URL =~ ^https:// ]] || die "--apt-url must be https://"
 
 # --- Provisioning, into tmpfs ------------------------------------------------------------------
@@ -174,13 +194,11 @@ if [ -z "$THING" ]; then
     THING=$(python3 -c 'import os,time;n=(int(time.time()*1000)<<80)|int.from_bytes(os.urandom(10),"big");a="0123456789ABCDEFGHJKMNPQRSTVWXYZ";print("t-"+"".join(a[(n>>(5*i))&31] for i in range(25,-1,-1)))')
 fi
 [ -n "$OUT" ] || OUT=./provisioned/$THING
-HOST=${HOSTNAME_SET:-$(echo "$THING" | tr 'A-Z_' 'a-z-')}
-[[ $HOST =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "not a valid hostname: $HOST"
 
 mac_args=()
 for mac in "${MACS[@]}"; do mac_args+=(--mac "$mac"); done
 "$HERE/provision-device.sh" --target board --stage "$WORK/stage" --role "$ROLE" \
-    "${mac_args[@]}" --thing-name "$THING" --out "$OUT" "${PASS[@]}"
+    "${mac_args[@]}" --console-name "$CONSOLE_NAME" --thing-name "$THING" --out "$OUT" "${PASS[@]}"
 
 # --- What the board needs at first boot --------------------------------------------------------
 
@@ -188,9 +206,10 @@ S=$WORK/stage
 printf '%s\n' "$key" >"$S/authorized_keys"
 gpg --dearmor <"$APT_KEY" >"$S/helios-archive-keyring.gpg"
 gpg --dearmor <"$APT_PACKAGES_KEY" >"$S/helios-packages-archive-keyring.gpg"
+gpg --dearmor <"$APT_CONSOLE_KEY" >"$S/helios-console-archive-keyring.gpg"
 cat >"$S/settings.env" <<ENV
 HELIOS_USER=$OPERATOR
-HELIOS_HOSTNAME=$HOST
+HELIOS_CONSOLE_NAME=$CONSOLE_NAME
 APT_URL=$APT_URL
 ENV
 
@@ -258,8 +277,9 @@ $SUDO install -d -m 0700 "${owner[@]}" "$ROOTFS/root/helios-provision"
 $SUDO cp -r "$S/." "$ROOTFS/root/helios-provision/"
 [ -n "$SUDO" ] && $SUDO chown -R root:root "$ROOTFS/root/helios-provision"
 $SUDO chmod -R u=rwX,go= "$ROOTFS/root/helios-provision"
-$SUDO install -D -m 0755 "${owner[@]}" "$HERE/board/helios-firstboot" \
-    "$ROOTFS/usr/local/sbin/helios-firstboot"
+for script in helios-firstboot helios-console-setup; do
+    $SUDO install -D -m 0755 "${owner[@]}" "$HERE/board/$script" "$ROOTFS/usr/local/sbin/$script"
+done
 $SUDO install -D -m 0644 "${owner[@]}" "$HERE/board/helios-firstboot.service" \
     "$ROOTFS/etc/systemd/system/helios-firstboot.service"
 if [ "$OS" = armbian ]; then
@@ -283,8 +303,10 @@ cat <<DONE
 
 == Done: $THING ($ROLE) on $ROOTFS
 Board:   $OS: user $OPERATOR (SSH key only), hostname $HOST, US Pacific time
-Record:  $OUT (user-password: $OPERATOR's sudo password, 0600)
+Console: http://$HOST.local:8080/ on the board's network (private addresses only)
+Record:  $OUT (user-password: $OPERATOR's sudo password; console-password: the console's; 0600)
 Next:    unmount the card, boot the board on Ethernet, and follow its first boot with
          ssh $OPERATOR@<board> journalctl -fu helios-firstboot
-The board installs Helios from $APT_URL, so a release must be published first.
+The board installs Helios and helios-console from $APT_URL, so releases of both (Helios with
+the web module) must be published first.
 DONE

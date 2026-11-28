@@ -1,0 +1,107 @@
+#!/bin/bash
+# Sets up the on-device console on a Debian board (LLD 13), as root. helios-firstboot runs it at
+# first boot, and add-console.sh runs it on a board that's already running. Every step can run
+# again:
+#
+#   1. adds the helios-console APT suite (console, its own key) and installs avahi-daemon,
+#      libnss-mdns and helios-console (the console's files, /usr/share/helios-console);
+#   2. lets unattended-upgrades install helios-console releases;
+#   3. sets the hostname to helios-<name>, so Avahi answers helios-<name>.local;
+#   4. with --web-config, adds that [modules.web] section to /etc/helios/helios.toml if it has
+#      none (at first boot the staged helios.toml has it already);
+#   5. publishes the console with DNS-SD (the helios package's Avahi file, copied to
+#      /etc/avahi/services/), starts Avahi, and restarts Helios if it's running.
+#
+# Helios's firewall rule for the console's port (8080, private and link-local sources only)
+# comes with the helios package.
+set -euo pipefail
+
+usage() {
+    cat <<USAGE
+Usage: $0 --name NAME --apt-url URL --keyring FILE [--web-config FILE]
+
+  --name NAME         the board's short name ([modules.web] name); the hostname is helios-NAME
+  --apt-url URL       the Helios APT repository
+  --keyring FILE      the console suite's public key, binary (gpg --dearmor)
+  --web-config FILE   a [modules.web] section to add to /etc/helios/helios.toml if it has none
+USAGE
+}
+
+log() { echo "helios-console-setup: $*"; }
+die() {
+    echo "helios-console-setup: $*" >&2
+    exit 1
+}
+
+NAME=
+APT_URL=
+KEYRING=
+WEB_CONFIG=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --name) NAME=${2:?}; shift 2 ;;
+        --apt-url) APT_URL=${2:?}; shift 2 ;;
+        --keyring) KEYRING=${2:?}; shift 2 ;;
+        --web-config) WEB_CONFIG=${2:?}; shift 2 ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage >&2; die "unknown option: $1" ;;
+    esac
+done
+
+[ "$(id -u)" = 0 ] || die "run it as root"
+# Helios's own rule for [modules.web] name: the hostname helios-NAME stays within 63 characters.
+[[ $NAME =~ ^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$ ]] \
+    || die "--name must be 1 to 56 lower-case letters, digits and -, not starting or ending with -"
+[[ $APT_URL =~ ^https:// ]] || die "--apt-url must be https://"
+[ -f "$KEYRING" ] || die "no keyring at $KEYRING"
+[ -z "$WEB_CONFIG" ] || [ -f "$WEB_CONFIG" ] || die "no file at $WEB_CONFIG"
+[ -f /etc/helios/helios.toml ] || die "no /etc/helios/helios.toml: is Helios set up?"
+helios web hash-password --help >/dev/null 2>&1 \
+    || die "this board's Helios has no web module; upgrade the helios package first"
+HOST=helios-$NAME
+
+log "the console's APT suite"
+install -D -m 0644 "$KEYRING" /usr/share/keyrings/helios-console-archive-keyring.gpg
+cat >/etc/apt/sources.list.d/helios-console.list <<SOURCES
+# Written by helios-console-setup: helios-console (kench/helios-console), with its own key.
+deb [arch=arm64 signed-by=/usr/share/keyrings/helios-console-archive-keyring.gpg] $APT_URL console main
+SOURCES
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y avahi-daemon libnss-mdns helios-console
+cat >/etc/apt/apt.conf.d/54helios-console-unattended-upgrades <<CONF
+// Written by helios-console-setup: unattended-upgrades installs helios-console releases
+// (Release: Origin "Helios", Label "Helios console", Suite "console").
+Unattended-Upgrade::Origins-Pattern {
+    "origin=Helios,label=Helios console,archive=console";
+};
+CONF
+
+log "hostname $HOST"
+hostnamectl set-hostname "$HOST"
+if grep -q '^127\.0\.1\.1' /etc/hosts; then
+    sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$HOST/" /etc/hosts
+else
+    printf '127.0.1.1\t%s\n' "$HOST" >>/etc/hosts
+fi
+
+if grep -q '^[[:space:]]*\[modules\.web\]' /etc/helios/helios.toml; then
+    log "helios.toml already has [modules.web], left alone"
+elif [ -n "$WEB_CONFIG" ]; then
+    log "adding [modules.web] to helios.toml"
+    { echo; cat "$WEB_CONFIG"; } >>/etc/helios/helios.toml
+else
+    die "helios.toml has no [modules.web] and there's no --web-config"
+fi
+
+log "DNS-SD: the console as $HOST.local"
+avahi_file=/usr/share/helios/avahi/helios-console.service
+[ -f "$avahi_file" ] || die "no $avahi_file: upgrade the helios package first"
+install -D -m 0644 "$avahi_file" /etc/avahi/services/helios-console.service
+systemctl enable avahi-daemon.service
+# Avahi takes the hostname when it starts.
+systemctl restart avahi-daemon.service
+
+# At first boot Helios isn't running yet; helios-firstboot starts it later.
+systemctl try-restart helios.service
+log "done: http://$HOST.local:8080/"
