@@ -3,9 +3,10 @@
 # prepare-board.sh and helios-firstboot do for a new card. Run it once per board, with the
 # owner's OK for each.
 #
-#   1. makes the board's console password (16 random bytes, lower-case base32) in its
+#   1. makes the board's console password (8 random lower-case letters and digits) in its
 #      provisioning record (console-password, 0600), or uses the one already there, and its
-#      Argon2id hash with helios web hash-password (from stdin);
+#      Argon2id hash with helios web hash-password (from stdin). With --new-password it makes a
+#      new one even so, and the board's [modules.web] password_hash is replaced;
 #   2. copies helios-console-setup (board/), the console suite's public key and the
 #      [modules.web] section (the hash, never the password) to a temporary folder on the board;
 #   3. runs helios-console-setup there with sudo (the password from --sudo-password-file on
@@ -15,7 +16,8 @@
 #      the temporary folder.
 #
 # The board's Helios must already have the web module (a release with it, from the stable
-# suite); helios-console-setup checks.
+# suite); helios-console-setup checks. Changing the password restarts Helios, which signs
+# everyone out of the console.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,6 +31,9 @@ Usage: $0 --host USER@ADDRESS --record DIR --console-name NAME [options]
                       console-password is made there, or used if it's there already
   --console-name NAME the board's short name (1 to 56 lower-case letters, digits and -): its
                       hostname becomes helios-NAME and its console http://helios-NAME.local:8080/
+  --new-password      make a new console password even if the record has one, and replace the
+                      board's hash; the record keeps it in console-password.new until the board
+                      has it, then as console-password
   --sudo-password-file FILE
                       the operator's sudo password on the board, sent to sudo -S on stdin
                       (default: the record's user-password)
@@ -52,6 +57,7 @@ BOARD=
 RECORD=
 CONSOLE_NAME=
 SUDO_PASSWORD=
+NEW_PASSWORD=false
 HELIOS=helios
 SSH_OPTIONS=()
 APT_URL=https://d3uw6813xlr5jy.cloudfront.net
@@ -64,6 +70,7 @@ while [ $# -gt 0 ]; do
         --record) RECORD=${2:?}; shift 2 ;;
         --console-name) CONSOLE_NAME=${2:?}; shift 2 ;;
         --sudo-password-file) SUDO_PASSWORD=${2:?}; shift 2 ;;
+        --new-password) NEW_PASSWORD=true; shift ;;
         --helios) HELIOS=${2:?}; shift 2 ;;
         --ssh-option) SSH_OPTIONS+=(-o "${2:?}"); shift 2 ;;
         --apt-url) APT_URL=${2:?}; shift 2 ;;
@@ -103,14 +110,22 @@ trap 'rm -rf "$WORK"' EXIT
 chmod 0700 "$WORK"
 umask 077
 
-if [ -f "$RECORD/console-password" ]; then
+# The password: 8 random lower-case letters and digits (owner, 2026-11-28). A new one for a
+# board that has one already waits in console-password.new until the board has its hash.
+password=$RECORD/console-password
+replace=()
+if $NEW_PASSWORD; then
+    password=$RECORD/console-password.new
+    echo "== Making a new console password in $password (until the board has it)"
+    python3 -c 'import secrets,string;print("".join(secrets.choice(string.ascii_lowercase+string.digits) for _ in range(8)))' >"$password"
+    replace=(--replace-password-hash)
+elif [ -f "$password" ]; then
     echo "== Using the console password already in $RECORD"
 else
-    echo "== Making the console password in $RECORD/console-password"
-    python3 -c 'import base64,os;print(base64.b32encode(os.urandom(16)).decode().rstrip("=").lower())' \
-        >"$RECORD/console-password"
+    echo "== Making the console password in $password"
+    python3 -c 'import secrets,string;print("".join(secrets.choice(string.ascii_lowercase+string.digits) for _ in range(8)))' >"$password"
 fi
-hash=$("$HELIOS" web hash-password --password-file - <"$RECORD/console-password")
+hash=$("$HELIOS" web hash-password --password-file - <"$password")
 [[ $hash == "\$argon2id\$"* ]] || die "helios web hash-password didn't print a hash"
 
 cp "$HERE/board/helios-console-setup" "$WORK/helios-console-setup"
@@ -138,17 +153,24 @@ scp -q "${SSH_OPTIONS[@]}" "$WORK/helios-console-setup" "$WORK/helios-console-ar
 echo "== Setting up the console on $BOARD (sudo)"
 # Runs as root on the board: installs helios-console-setup, runs it, removes the folder.
 # Every value is checked above, and quoted again with %q for the remote shell.
-# shellcheck disable=SC2016 # $1..$3 are the remote sh -c script's own arguments.
-script='install -D -m 0755 "$1/helios-console-setup" /usr/local/sbin/helios-console-setup \
-    && /usr/local/sbin/helios-console-setup --name "$2" --apt-url "$3" \
-        --keyring "$1/helios-console-archive-keyring.gpg" --web-config "$1/web.toml"
-status=$?; rm -rf "$1"; exit $status'
-command=$(printf '%q ' sudo -S -p '' -k sh -c "$script" sh "$remote" "$CONSOLE_NAME" "$APT_URL")
+# shellcheck disable=SC2016 # $1..$3 and $@ are the remote sh -c script's own arguments.
+script='dir=$1 name=$2 url=$3; shift 3
+install -D -m 0755 "$dir/helios-console-setup" /usr/local/sbin/helios-console-setup \
+    && /usr/local/sbin/helios-console-setup --name "$name" --apt-url "$url" \
+        --keyring "$dir/helios-console-archive-keyring.gpg" --web-config "$dir/web.toml" "$@"
+status=$?; rm -rf "$dir"; exit $status'
+command=$(printf '%q ' sudo -S -p '' -k sh -c "$script" sh "$remote" "$CONSOLE_NAME" "$APT_URL" \
+    "${replace[@]}")
 # shellcheck disable=SC2029 # $command is built here on purpose, already quoted for the board.
 if ! ssh "${SSH_OPTIONS[@]}" "$BOARD" "$command" <"$SUDO_PASSWORD"; then
     # shellcheck disable=SC2029
     ssh "${SSH_OPTIONS[@]}" "$BOARD" "rm -rf $(printf '%q' "$remote")" || true
+    $NEW_PASSWORD && echo "add-console: the board may or may not have the new password's hash; \
+$password is that password, and $RECORD/console-password the one before" >&2
     die "the setup on $BOARD failed; its output is above, and it can run again"
+fi
+if $NEW_PASSWORD; then
+    mv "$password" "$RECORD/console-password"
 fi
 
 cat <<DONE

@@ -173,8 +173,9 @@ laptop on the same network with no internet, at `http://helios-<name>.local:8080
 Helios's firewall lets only private and link-local addresses reach port 8080, so use it on
 networks you trust). `--console-name` is the board's short name (1 to 56 lower-case letters,
 digits and `-`, such as `pocket`), and the board's hostname is `helios-<name>`, so Avahi answers
-that `.local` name by itself. `provision-device.sh` makes one random password per board (16
-bytes, 26 lower-case base32 characters), keeps it only in the record as `console-password`
+that `.local` name by itself. `provision-device.sh` makes one random password per board (8
+lower-case letters and digits, short enough to type on a phone; Helios slows wrong guesses from
+each address, up to a minute apart), keeps it only in the record as `console-password`
 (0600), and writes `[modules.web]` with its Argon2id hash (from `helios web hash-password`, on
 stdin) into the staged `helios.toml`. At first boot `helios-console-setup` adds the
 helios-console suite (`console`, `signed-by` its own key, checked like the others), installs
@@ -199,6 +200,11 @@ to `sudo -S` on stdin (`--sudo-password-file` for another file). The setup does 
 does, adds `[modules.web]` to `/etc/helios/helios.toml` if it has none, restarts Helios, and
 removes the folder. The board's hostname becomes `helios-<name>`, so add `--ssh-option
 HostKeyAlias=...` or update `known_hosts` if you reach it by name. It can run again.
+
+**A new console password** for a board that has one: run it again with `--new-password`. It makes
+the new password in the record as `console-password.new`, replaces the hash in the board's
+`[modules.web]` and restarts Helios (which signs everyone out), and only then moves it over
+`console-password`. If the run fails part way, the board may have either one.
 
 ## Re-provisioning a board remotely
 

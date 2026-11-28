@@ -385,10 +385,10 @@ TOML
     echo "token written to $MASTER"
 else
     echo "== Writing to $STAGE"
-    # The console password: 16 random bytes in lower-case base32 (26 characters, easy to type
-    # on a phone), kept only in the record. helios.toml gets its Argon2id hash, made by
-    # helios itself from stdin.
-    python3 -c 'import base64,os;print(base64.b32encode(os.urandom(16)).decode().rstrip("=").lower())' \
+    # The console password: 8 random lower-case letters and digits (owner, 2026-11-28: short
+    # enough to type on a phone; Helios slows wrong guesses), kept only in the record.
+    # helios.toml gets its Argon2id hash, made by helios itself from stdin.
+    python3 -c 'import secrets,string;print("".join(secrets.choice(string.ascii_lowercase+string.digits) for _ in range(8)))' \
         >"$OUT/console-password"
     CONSOLE_HASH=$("$HELIOS" web hash-password --password-file - <"$OUT/console-password")
     [[ $CONSOLE_HASH == "\$argon2id\$"* ]] || die "helios web hash-password didn't print a hash"
