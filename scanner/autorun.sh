@@ -19,6 +19,10 @@
 # from the drive's master copy into tmpfs, and helios.service, started once the scanner is
 # provisioned. Writes in normal use go to RAM; save-token.sh writes the token back to the drive.
 #
+# For the SOBA ticket check-in (LLD 14): helios joins dialout for the barcode engine's port, and
+# helios-checkin-log.service runs `helios checkin-log serve` as root, the only writer of the
+# drive's checkins/ (the drive is root-only and its permissions can't change while mounted).
+#
 # The userland is BusyBox 1.29.3 with util-linux mount, systemd 241, and OpenSSH 7.9p1 started
 # by sshd.socket (one sshd -i per connection, so a new config applies to the next connection).
 # There is no adduser, so the helios user is added to the overlay's passwd, group and shadow.
@@ -36,6 +40,7 @@
 #   /helios/softhsm/tokens/                        master copy of the token (from save-token.sh)
 #   /helios/save-token.sh                          saves the running token back to the drive
 #   /helios/autorun.log                            what this script did on the last boot
+#   /checkins/<date>-<event>.csv                   the check-in's scan log (helios-checkin-log)
 #
 # In tmpfs, besides the copies: /run/helios/boot-clock, the clock before NTP set it.
 
@@ -287,6 +292,8 @@ add_entry /etc/passwd helios "helios:x:$HELIOS_ID:$HELIOS_ID:Helios agent:$RUN:/
 add_entry /etc/shadow helios "helios:!::0:99999:7:::"
 # The display module writes to /dev/fb0 (root:video 0660; LLD 9, section 10).
 add_member video helios
+# The barcode module reads the engine's port, /dev/ttyUSB0 (root:dialout 0660; LLD 8).
+add_member dialout helios
 
 # Binaries into tmpfs, so Helios doesn't depend on the drive after boot.
 install -d -m 0755 "$BIN" "$LIB" || fail "can't create $BIN and $LIB"
@@ -350,18 +357,42 @@ else
     chmod -R u=rwX,go= "$TOKENS" || fail "can't chmod $TOKENS"
 fi
 
+# The check-in's scan log helper (LLD 14, section 5a), for a Helios that has it: the only
+# process that writes the drive's checkins/, as root, for lines Helios sends over its socket
+# (0660, group helios). It can append CSV lines to <date>-<event>.csv files there and nothing
+# else. Without it, check-in still works; only the log on the drive is missing.
+HELPER=
+if "$BIN/helios" checkin-log --help >/dev/null 2>&1; then
+    HELPER=helios-checkin-log.service
+    cat >/etc/systemd/system/helios-checkin-log.service <<UNIT || fail "can't write helios-checkin-log.service"
+# Written by the Helios autorun.sh at boot (in tmpfs; the root filesystem is unchanged).
+[Unit]
+Description=Helios check-in scan log helper (the USB drive's checkins/)
+Before=helios.service
+
+[Service]
+ExecStart=$BIN/helios checkin-log serve --dir $DRIVE/checkins --socket $RUN/checkin-log.sock --socket-gid $HELIOS_ID
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+LimitCORE=0
+UNIT
+    chmod 0644 /etc/systemd/system/helios-checkin-log.service
+fi
+
 # The unit, in the /etc overlay. Based on the repo's dist/systemd/helios.service.
 cat >/etc/systemd/system/helios.service <<UNIT || fail "can't write helios.service"
 # Written by the Helios autorun.sh at boot (in tmpfs; the root filesystem is unchanged).
 [Unit]
 Description=Helios on-device agent
-Wants=network-online.target helios-ntpdate.service
-After=network-online.target helios-ntpdate.service
+Wants=network-online.target helios-ntpdate.service $HELPER
+After=network-online.target helios-ntpdate.service $HELPER
 
 [Service]
 User=helios
-# The screen (/dev/fb0, root:video) for the display module.
-SupplementaryGroups=video
+# The screen (/dev/fb0, root:video) for the display module, and the barcode engine's port
+# (/dev/ttyUSB0, root:dialout) for the barcode module.
+SupplementaryGroups=video dialout
 ExecStart=$BIN/helios
 Restart=on-failure
 # Exit code 78 (EX_CONFIG): a wrong or locked PIN, or a certificate that doesn't match the key.
@@ -381,6 +412,9 @@ if [ ! -f /etc/helios/helios.toml ]; then
 elif [ -z "$(ls -A "$TOKENS")" ]; then
     echo "Helios installed, not started: no token yet (provision, then run save-token.sh)"
 else
+    if [ -n "$HELPER" ]; then
+        systemctl start --no-block "$HELPER" || echo "WARNING: can't start $HELPER"
+    fi
     systemctl start --no-block helios.service || fail "can't start helios.service"
     echo "Helios started"
 fi
