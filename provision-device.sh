@@ -13,7 +13,9 @@
 #   2. generates the device key (P-256, CKA_ID 01, "device-key") inside the token;
 #   3. signs a CSR with it and gets the certificate from AWS IoT (create-thing,
 #      create-certificate-from-csr, attach-thing-principal, attach-policy), then stores the
-#      certificate in the token;
+#      certificate in the token. A scanner's certificate also gets helios-scanner-policy, and
+#      its role alias is helios-scanner-role-alias: its credentials can do the SOBA ticket
+#      check-in and nothing else (Helios LLD 14; helios-cloud's ScannerAccess stack);
 #   4. creates the PIN-less challenge key (CKA_ID 02) with `helios provision challenge-key`;
 #   5. checks everything with `helios provision verify`;
 #   6. scanner: writes the token to the drive's helios/softhsm/tokens (tokens.new, synced,
@@ -56,8 +58,12 @@ Usage: $0 --target scanner --drive DIR --mac MAC [--mac MAC ...] [options]
   --out DIR           where to keep the provisioning record (default: ./provisioned/<thing>)
   --thing-name NAME   AWS IoT thing name (default: t- followed by a new ULID)
   --policy NAME       AWS IoT policy for the certificate (default: helios-device-policy)
+  --scanner-policy NAME
+                      scanner: the second AWS IoT policy, for its role alias (default:
+                      helios-scanner-policy; "" for none)
   --region REGION     AWS region (default: the AWS CLI's configured region)
-  --role-alias NAME   AWS IoT role alias (default: helios-device-role-alias)
+  --role-alias NAME   AWS IoT role alias (default: helios-scanner-role-alias for a scanner,
+                      helios-device-role-alias for a board)
   --helios PATH       x86-64 helios binary (default: helios on PATH)
   --module PATH       this computer's SoftHSM2 module (default: /usr/lib/softhsm/libsofthsm2.so)
   --pkcs11-provider PATH
@@ -91,8 +97,10 @@ MACS=()
 OUT=
 THING=
 POLICY=helios-device-policy
+# A scanner's own access (helios-cloud's ScannerAccess stack): the check-in's DynamoDB tables.
+SCANNER_POLICY=helios-scanner-policy
 REGION=
-ROLE_ALIAS=helios-device-role-alias
+ROLE_ALIAS=
 HELIOS=helios
 MODULE=/usr/lib/softhsm/libsofthsm2.so
 PROVIDER=
@@ -115,6 +123,7 @@ while [ $# -gt 0 ]; do
         --out) OUT=${2:?}; shift 2 ;;
         --thing-name) THING=${2:?}; shift 2 ;;
         --policy) POLICY=${2:?}; shift 2 ;;
+        --scanner-policy) SCANNER_POLICY=${2?}; shift 2 ;;
         --region) REGION=${2:?}; shift 2 ;;
         --role-alias) ROLE_ALIAS=${2:?}; shift 2 ;;
         --helios) HELIOS=${2:?}; shift 2 ;;
@@ -168,6 +177,14 @@ case $TARGET in
         ;;
     *) usage >&2; die "--target must be scanner or board" ;;
 esac
+if [ -z "$ROLE_ALIAS" ]; then
+    if [ "$TARGET" = scanner ] && [ -n "$SCANNER_POLICY" ]; then
+        ROLE_ALIAS=helios-scanner-role-alias
+    else
+        ROLE_ALIAS=helios-device-role-alias
+    fi
+fi
+[ "$TARGET" = scanner ] || SCANNER_POLICY=
 [ "$TARGET" = board ] || [ -z "$CONSOLE_NAME" ] || die "--console-name is for --target board"
 for mac in "${MACS[@]}"; do
     [[ $mac =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || die "not a MAC address: $mac"
@@ -296,6 +313,11 @@ else
         --principal "$CERT_ARN"
     aws iot attach-policy --region "$REGION" --policy-name "$POLICY" --target "$CERT_ARN"
     echo "attached it to $THING and policy $POLICY"
+    if [ -n "$SCANNER_POLICY" ]; then
+        aws iot attach-policy --region "$REGION" --policy-name "$SCANNER_POLICY" \
+            --target "$CERT_ARN"
+        echo "attached policy $SCANNER_POLICY (role alias $ROLE_ALIAS)"
+    fi
     IOT_ENDPOINT=$(aws iot describe-endpoint --region "$REGION" \
         --endpoint-type iot:Data-ATS --query endpointAddress --output text)
     CREDENTIALS_ENDPOINT=$(aws iot describe-endpoint --region "$REGION" \

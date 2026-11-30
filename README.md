@@ -77,6 +77,16 @@ Tested 2026-11-20 with `--test-certificate`: the resulting token passed
 existed: Helios got AWS credentials with the token on this computer and on the scanner (that
 test identity was then deleted).
 
+**A scanner's AWS access (Helios LLD 14):** for `--target scanner`, the certificate also gets
+`helios-scanner-policy`, and helios.toml's `[aws] role_alias` (and the registration) is
+`helios-scanner-role-alias` (helios-cloud's `ScannerAccess` stack). Its credentials can only do
+the SOBA ticket check-in: write `BarcodeScans` and read `BevyTickets`, `TwitchAccountsBevyTickets`
+and `TwitchAccounts`. Boards keep `helios-device-role-alias` and never get the scanner policy.
+`--scanner-policy ""` provisions a scanner without it, with the device role alias. A scanner
+provisioned before this (2026-11-29) gets the policy once, by hand:
+`aws iot attach-policy --policy-name helios-scanner-policy --target <certificate-arn>` from its
+record, and the role alias in its helios.toml.
+
 ## Debian boards (Orange Pi 5 Plus, Raspberry Pi 5)
 
 Decided 2026-11-21: boards are provisioned on this computer like the scanner, the stock Armbian
