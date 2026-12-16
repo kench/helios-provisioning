@@ -23,6 +23,10 @@
 # helios-checkin-log.service runs `helios checkin-log serve` as root, the only writer of the
 # drive's checkins/ (the drive is root-only and its permissions can't change while mounted).
 #
+# For remote reboot and power-off (Helios's power.reboot and power.poweroff): helios-power.path
+# watches for the request Helios leaves in /run/helios/power and starts helios-power.service,
+# which runs `helios power-apply` as root (helios's dist/systemd units, adapted).
+#
 # The userland is BusyBox 1.29.3 with util-linux mount, systemd 241, and OpenSSH 7.9p1 started
 # by sshd.socket (one sshd -i per connection, so a new config applies to the next connection).
 # There is no adduser, so the helios user is added to the overlay's passwd, group and shadow.
@@ -380,6 +384,42 @@ UNIT
     chmod 0644 /etc/systemd/system/helios-checkin-log.service
 fi
 
+# Remote reboot and power-off, for a Helios that has them: as on the boards (helios's
+# dist/systemd/helios-power.*), Helios leaves a request in its runtime directory
+# /run/helios/power and helios-power.path starts helios-power.service, which runs
+# `helios power-apply` as root: it checks the request, waits the few seconds Helios asked for,
+# syncs and runs `systemctl reboot` or `systemctl poweroff`.
+POWER=
+if "$BIN/helios" power-apply --help >/dev/null 2>&1; then
+    POWER=helios-power.path
+    cat >/etc/systemd/system/helios-power.path <<UNIT || fail "can't write helios-power.path"
+# Written by the Helios autorun.sh at boot (in tmpfs; the root filesystem is unchanged).
+[Unit]
+Description=Watch for Helios's power requests
+
+[Path]
+PathExists=$RUN/power/request
+Unit=helios-power.service
+UNIT
+    cat >/etc/systemd/system/helios-power.service <<UNIT || fail "can't write helios-power.service"
+# Written by the Helios autorun.sh at boot (in tmpfs; the root filesystem is unchanged).
+[Unit]
+Description=Restart or power off as Helios asked
+
+[Service]
+Type=oneshot
+ExecStart=$BIN/helios power-apply
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+UNIT
+    chmod 0644 /etc/systemd/system/helios-power.path /etc/systemd/system/helios-power.service
+fi
+
 # The unit, in the /etc overlay. Based on the repo's dist/systemd/helios.service.
 cat >/etc/systemd/system/helios.service <<UNIT || fail "can't write helios.service"
 # Written by the Helios autorun.sh at boot (in tmpfs; the root filesystem is unchanged).
@@ -400,6 +440,9 @@ Restart=on-failure
 RestartPreventExitStatus=78
 LimitCORE=0
 Environment=SOFTHSM2_CONF=/etc/helios/softhsm2.conf
+# Where the power module leaves its request for helios-power.path (emptied when Helios stops).
+RuntimeDirectory=helios/power
+RuntimeDirectoryMode=0700
 UNIT
 chmod 0644 /etc/systemd/system/helios.service
 systemctl daemon-reload || fail "systemctl daemon-reload failed"
@@ -414,6 +457,9 @@ elif [ -z "$(ls -A "$TOKENS")" ]; then
 else
     if [ -n "$HELPER" ]; then
         systemctl start --no-block "$HELPER" || echo "WARNING: can't start $HELPER"
+    fi
+    if [ -n "$POWER" ]; then
+        systemctl start --no-block "$POWER" || echo "WARNING: can't start $POWER"
     fi
     systemctl start --no-block helios.service || fail "can't start helios.service"
     echo "Helios started"
