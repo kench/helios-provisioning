@@ -17,3 +17,7 @@ design is LLD 1, section 4.9, in Notion; open work is the Notion database "Helio
 - Ask the owner before changing repository settings, deploying helios-cloud, or writing to the
   scanner's root filesystem.
 - Scripts are POSIX sh or bash and pass `shellcheck -x`.
+- `scanner/autorun.sh` reaches the scanner only when it's copied to the scanner's USB drive, with
+  the owner's OK (the workspace `AGENTS.md` has the steps). Keep it working with older Helios
+  builds on the drive: set up units only when the Helios there supports them (as the power units
+  check for `helios power-apply`).
