@@ -57,7 +57,12 @@ for tool in aws curl python3; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
 
-WORK=$(mktemp -d /dev/shm/helios-register.XXXXXXXX)
+# tmpfs where there is one (Linux); macOS has none, and gets a private temporary folder.
+if [ -d /dev/shm ]; then
+    WORK=$(mktemp -d /dev/shm/helios-register.XXXXXXXX)
+else
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/helios-register.XXXXXXXX")
+fi
 trap 'rm -rf "$WORK"' EXIT
 chmod 0700 "$WORK"
 umask 077

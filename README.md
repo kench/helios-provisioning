@@ -12,11 +12,11 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | `update-device-token.sh` | Re-provisioning: the new token's PIN and challenge key on an existing record |
 | `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
 | `prepare-board.sh` | Puts a board's staged files on a flashed Armbian or Raspberry Pi OS SD card |
-| `prepare-nas.sh` | Provisions a Synology NAS that runs the Helios package and installs its identity over SSH |
+| `prepare-nas.sh` | Provisions a Synology NAS that runs the Helios package, over SSH; runs on macOS too |
 | `add-console.sh` | Adds the on-device console to a board that's already running, over SSH |
 | `add-storage-safety.sh` | Makes a running board's storage safer for power cuts, over SSH |
 | `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service; `helios-console-setup`; `helios-storage-setup` and `helios-apt-lists-check` |
-| `nas/` | `install-nas.sh`, which `prepare-nas.sh` runs on the NAS with sudo |
+| `nas/` | `install-nas.sh`, the NAS's half of `prepare-nas.sh` (runs there with sudo) |
 | `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
 | `keys/` | The public keys of the Helios APT repository's three suites (`prepare-board.sh` checks their fingerprints) |
 
@@ -36,8 +36,6 @@ bootstrap service. It writes the result for one of two targets:
   with the same options as before.
 - `--target board`: a staging directory for a Debian board (role `transcoder`), which
   `prepare-board.sh` puts on the board's SD card (below).
-- `--target nas`: a staging directory for a Synology NAS (role `transcoder`), which
-  `prepare-nas.sh` installs on the NAS over SSH (below).
 
 Run `./provision-device.sh --help` for the options.
 
@@ -200,34 +198,45 @@ sets the hostname, and copies the helios package's DNS-SD file to `/etc/avahi/se
 ## Synology NAS (DS220+, DS1621+)
 
 A NAS runs Helios as a DSM package (helios's `dist/synology`, built by its Synology workflow):
-the `ptz` and `web` modules, and streaming when an operator turns it on. Install the `.spk` first
-(Package Center > Manual Install); it doesn't start until the NAS is provisioned. Turn on SSH
-(Control Panel > Terminal & SNMP), then, from this computer:
+the `ptz` and `web` modules, and streaming when an operator turns it on. Unlike the other
+devices, **a NAS makes its own key** (owner's decision, 2026-12-25, so a NAS can be provisioned
+from a Mac, where Helios doesn't build): the package's Helios and SoftHSM create the token and
+device key on the NAS, and only the certification request leaves it. `prepare-nas.sh` runs on
+macOS (its own bash 3.2 is enough) or Linux and does the AWS and bootstrap steps.
+
+Install the `.spk` first (Package Center > Manual Install; Helios 0.25.0 or later, which has
+`helios provision device-key`); it doesn't start until the NAS is provisioned. Turn on SSH
+(Control Panel > Terminal & SNMP), then:
 
 ```sh
-AWS_PROFILE=helios-provisioning ./prepare-nas.sh --host <you>@<NAS> --console-name <short name> \
-    --helios ../helios/target/release/helios
+aws login                                   # as the helios-provisioner IAM user
+AWS_PROFILE=helios-provisioning ./prepare-nas.sh --host <you>@<NAS> --console-name <short name>
 ```
 
-`--helios` is an x86-64 build with `--features module-web`, as for a board. The script:
+1. Over SSH it checks the package (and that its Helios is new enough) and that the NAS isn't
+   provisioned (`--replace` replaces an identity), and reads its Ethernet MAC addresses
+   (`/sys/class/net/eth*/address`) unless `--mac` gives them.
+2. It makes the token's user PIN, SO PIN and a console password here, keeps them in the record
+   (`./provisioned/<thing>`, 0700), and sends them over SSH's stdin (DSM may have no SFTP) to a
+   tmpfs folder on the NAS.
+3. `nas/install-nas.sh keygen` runs there with `sudo` (your DSM password): it stops the package
+   and, as the package user, runs `helios provision init-token`, `device-key` (the key and a
+   request for `CN=<thing>`), `challenge-key` and `helios web hash-password`.
+4. Here: AWS IoT signs the request (create-thing, create-certificate-from-csr, attach the thing
+   and `helios-device-policy`), and it writes `helios.toml` (the package's paths, ptz and web on,
+   streaming and RTMP ingest set up but off, `token_copy` direct) and the Amazon root CAs (from
+   `/etc/ssl/certs` on Linux or the macOS system roots, checked by fingerprint).
+5. `nas/install-nas.sh install` runs with `sudo` again: `helios provision import-certificate`,
+   the config (0600) and CAs in `/var/packages/helios/etc`, `helios provision verify`, and the
+   package started. An identity replaced with `--replace` is kept aside until this step
+   finishes, and put back if it fails.
+6. It registers the device with the bootstrap service (`register-device.sh`), which deletes the
+   record's `pin`; Helios on the NAS retries until then.
 
-1. reads the NAS's Ethernet MAC addresses (`/sys/class/net/eth*/address`) over SSH, unless
-   `--mac` gives them, and refuses a NAS without the package or one that's already provisioned
-   (`--replace` replaces its identity);
-2. provisions it here (`provision-device.sh --target nas`): the token, the registration, and a
-   `helios.toml` with the package's paths (`/var/packages/helios/...`), `[modules.ptz]` and
-   `[modules.web]` on (with a new console password, kept in the record as `console-password`),
-   and `[modules.stream]` and its RTMP ingest set up but off. `token_copy` stays `direct`;
-3. copies the stage and `nas/install-nas.sh` over SSH's stdin (DSM may have no SFTP) into a tmpfs
-   folder on the NAS, and runs it with `sudo`, which asks for your DSM password. It stops the
-   package, installs the token in `/var/packages/helios/var/tokens` (the package user's, 0700),
-   `helios.toml` (0600) and the root CAs in `/var/packages/helios/etc`, starts the package, shows
-   the start of Helios's log, and removes the folder.
-
-If the install fails after provisioning, the stage is kept in `/dev/shm` here (it holds the
-device key) and the script prints the retry, `prepare-nas.sh --host <you>@<NAS> --from-stage
-<dir>`. The console is `http://<the NAS's address>:8080/`: DSM's own mDNS doesn't announce
-`helios-<name>.local`, and DSM's firewall ("Helios console", TCP 8080) decides who reaches it.
+The console is `http://<the NAS's address>:8080/` with the record's `console-password`: DSM's own
+mDNS doesn't announce `helios-<name>.local`, and DSM's firewall ("Helios console", TCP 8080)
+decides who reaches it. If a step fails after the AWS step, delete the thing and certificate it
+names and run `prepare-nas.sh --replace`.
 
 ## Adding the console to a running board
 
