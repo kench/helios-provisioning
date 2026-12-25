@@ -5,8 +5,6 @@
 #   --target scanner  the PROXmobil3's USB drive (provision-scanner.sh runs this)
 #   --target board    a staging directory for a Debian board (role transcoder), which
 #                     prepare-board.sh copies onto the board's SD card for its first boot
-#   --target nas      a staging directory for a Synology NAS running the Helios package (role
-#                     transcoder), which prepare-nas.sh installs on the NAS over SSH
 #
 # Follows Device Certificate Provisioning, Option A, with the token built in a tmpfs working
 # directory here, never directly on the drive or card:
@@ -22,11 +20,11 @@
 #   5. checks everything with `helios provision verify`;
 #   6. scanner: writes the token to the drive's helios/softhsm/tokens (tokens.new, synced,
 #      checked, then swapped in, as save-token.sh does), and helios.toml and the Amazon root
-#      CAs to helios/etc/. Board and NAS: write tokens/, helios.toml and amazon-root-cas.pem to
-#      the staging directory (which should be in tmpfs: it holds the device key);
+#      CAs to helios/etc/. Board: writes tokens/, helios.toml and amazon-root-cas.pem to the
+#      staging directory (which should be in tmpfs: it holds the device key);
 #   7. keeps a provisioning record outside the drive (--out): the thing name, certificate,
 #      challenge public key, the RegisterDevice body for the bootstrap service, and the PIN
-#      and SO PIN (mode 0600) until the device is registered. A board or NAS also gets its own
+#      and SO PIN (mode 0600) until the device is registered. A board also gets its own
 #      console password (LLD 13): random, kept only in the record (console-password, 0600),
 #      with only its Argon2id hash in helios.toml's [modules.web];
 #   8. registers the device with the bootstrap service's admin API (register-device.sh), which
@@ -38,8 +36,7 @@
 # iot:CreateThing, iot:CreateCertificateFromCsr, iot:AttachThingPrincipal, iot:AttachPolicy,
 # iot:DescribeEndpoint and execute-api:Invoke on RegisterDevice (the helios-provisioning role:
 # AWS_PROFILE=helios-provisioning), and an x86-64 build of helios (cargo build --release in
-# the helios repo; for a board or NAS, with --features module-web, which hashes the console
-# password).
+# the helios repo; for a board, with --features module-web, which hashes the console password).
 #
 # PINs are passed to softhsm2-util and pkcs11-tool as arguments, as the provisioning doc
 # does, so they are briefly visible in the process list. Run this on a single-user computer.
@@ -49,15 +46,13 @@ usage() {
     cat <<USAGE
 Usage: $0 --target scanner --drive DIR --mac MAC [--mac MAC ...] [options]
        $0 --target board --stage DIR --role ROLE --mac MAC [--mac MAC ...] [options]
-       $0 --target nas --stage DIR --console-name NAME --mac MAC [--mac MAC ...] [options]
 
-  --target TARGET     scanner (the USB drive), board (a staging directory for an SD card) or
-                      nas (a staging directory for prepare-nas.sh)
+  --target TARGET     scanner (the USB drive) or board (a staging directory for an SD card)
   --drive DIR         scanner: its USB drive (label MP_SD), mounted on this computer
-  --stage DIR         board, nas: an empty directory, preferably in tmpfs, for the token and config
+  --stage DIR         board: an empty directory, preferably in tmpfs, for the token and config
   --role ROLE         board: transcoder (the scanner's role is scanner)
-  --console-name NAME board, nas: its short name for the on-device console ([modules.web] name: 1
-                      to 56 lower-case letters, digits and -); a board publishes helios-NAME.local
+  --console-name NAME board: its short name for the on-device console ([modules.web] name: 1 to
+                      56 lower-case letters, digits and -), published as helios-NAME.local
   --mac MAC           a built-in MAC address of the device (repeat for each adapter), for
                       the bootstrap service record
   --out DIR           where to keep the provisioning record (default: ./provisioned/<thing>)
@@ -68,7 +63,7 @@ Usage: $0 --target scanner --drive DIR --mac MAC [--mac MAC ...] [options]
                       helios-scanner-policy; "" for none)
   --region REGION     AWS region (default: the AWS CLI's configured region)
   --role-alias NAME   AWS IoT role alias (default: helios-scanner-role-alias for a scanner,
-                      helios-device-role-alias for a board or NAS)
+                      helios-device-role-alias for a board)
   --helios PATH       x86-64 helios binary (default: helios on PATH)
   --module PATH       this computer's SoftHSM2 module (default: /usr/lib/softhsm/libsofthsm2.so)
   --pkcs11-provider PATH
@@ -180,20 +175,7 @@ case $TARGET in
         [[ $CONSOLE_NAME =~ ^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$ ]] \
             || die "--console-name must be 1 to 56 lower-case letters, digits and -, not starting or ending with -"
         ;;
-    nas)
-        [ -n "$STAGE" ] || { usage >&2; die "--stage is required for --target nas"; }
-        # The bootstrap service knows two roles; a NAS streams and relays like a board.
-        case ${ROLE:-transcoder} in
-            transcoder) ROLE=transcoder ;;
-            *) usage >&2; die "--role must be transcoder for --target nas" ;;
-        esac
-        [ -d "$STAGE" ] || die "$STAGE isn't a directory"
-        [ -z "$(ls -A "$STAGE")" ] || die "$STAGE isn't empty"
-        [ -n "$CONSOLE_NAME" ] || { usage >&2; die "--console-name is required for --target nas"; }
-        [[ $CONSOLE_NAME =~ ^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$ ]] \
-            || die "--console-name must be 1 to 56 lower-case letters, digits and -, not starting or ending with -"
-        ;;
-    *) usage >&2; die "--target must be scanner, board or nas" ;;
+    *) usage >&2; die "--target must be scanner or board" ;;
 esac
 if [ -z "$ROLE_ALIAS" ]; then
     if [ "$TARGET" = scanner ] && [ -n "$SCANNER_POLICY" ]; then
@@ -203,7 +185,7 @@ if [ -z "$ROLE_ALIAS" ]; then
     fi
 fi
 [ "$TARGET" = scanner ] || SCANNER_POLICY=
-[ "$TARGET" != scanner ] || [ -z "$CONSOLE_NAME" ] || die "--console-name is for --target board or nas"
+[ "$TARGET" = board ] || [ -z "$CONSOLE_NAME" ] || die "--console-name is for --target board"
 for mac in "${MACS[@]}"; do
     [[ $mac =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || die "not a MAC address: $mac"
 done
@@ -215,7 +197,7 @@ for tool in softhsm2-util pkcs11-tool openssl python3 sha256sum; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
 command -v "$HELIOS" >/dev/null || die "helios not found (--helios PATH)"
-if [ "$TARGET" != scanner ]; then
+if [ "$TARGET" = board ]; then
     "$HELIOS" web hash-password --help >/dev/null 2>&1 \
         || die "$HELIOS has no web module, for the console password (cargo build --release --features module-web)"
 fi
@@ -433,82 +415,6 @@ else
     CONSOLE_HASH=$("$HELIOS" web hash-password --password-file - <"$OUT/console-password")
     [[ $CONSOLE_HASH == "\$argon2id\$"* ]] || die "helios web hash-password didn't print a hash"
     cat "${ROOT_CAS[@]}" >"$STAGE/amazon-root-cas.pem"
-fi
-if [ "$TARGET" = nas ]; then
-    # The Synology package's config (helios's dist/synology/helios.toml, with this device's
-    # values). prepare-nas.sh installs it as /var/packages/helios/etc/helios.toml.
-    cat >"$STAGE/helios.toml" <<TOML
-# Written by provision-device.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ) for $THING ($ROLE, Synology NAS).
-# LLD 1, section 3. The package's folders:
-#
-#   /var/packages/helios/target   the package's files (replaced on upgrade)
-#   /var/packages/helios/etc      this config, the SoftHSM config, the root CAs (kept)
-#   /var/packages/helios/var      the token, cameras, stream state, logs (kept)
-
-[bootstrap]
-url        = "$BOOTSTRAP_URL"
-ca         = "/var/packages/helios/etc/amazon-root-cas.pem"
-interfaces = "auto"
-challenge_key_label = "$CHALLENGE"
-
-[device]
-# Also supplied by the bootstrap service; set here to cross-check it.
-thing_name = "$THING"
-
-[identity]
-pkcs11_module = "/var/packages/helios/target/softhsm2/lib/libsofthsm2.so"
-token_label   = "$TOKEN"
-key_label     = "$KEY"
-certificate   = "token"
-pin           = "bootstrap"
-# token_copy stays "direct": the NAS's disks don't lose power with the token half written, and
-# SoftHSM uses the token in /var/packages/helios/var/tokens.
-
-[aws]
-region               = "$REGION"
-iot_endpoint         = "$IOT_ENDPOINT"
-credentials_endpoint = "$CREDENTIALS_ENDPOINT"
-role_alias           = "$ROLE_ALIAS"
-root_ca              = "/var/packages/helios/etc/amazon-root-cas.pem"
-
-[modules.ptz]
-# PTZ cameras on the LAN over VISCA over IP: presets and home, added through the Control API.
-enabled = true
-store = "/var/packages/helios/var/ptz/cameras.json"
-
-[modules.web]
-# The Helios console on the local network (LLD 13): http://<the NAS's address>:8080/. Plain HTTP,
-# private and link-local addresses only; DSM's firewall ("Helios console") decides the rest.
-# The device password is in the provisioning record (console-password); this is its hash.
-enabled = true
-name = "$CONSOLE_NAME"
-listen = "0.0.0.0:8080"
-password_hash = "$CONSOLE_HASH"
-console_dir = "/var/packages/helios/target/console"
-role = "relay"
-
-[modules.stream]
-# Streams through FFmpeg to SRT listeners; off until an operator turns it on. A NAS has no
-# hardware encoder: stream a camera's own H.264 over RTMP with a profile of video = "copy".
-enabled = false
-ffmpeg = "/var/packages/helios/target/ffmpeg/bin/ffmpeg"
-control_socket = "/var/packages/helios/var/stream/run/control.sock"
-state_dir = "/var/packages/helios/var/stream/state"
-runtime_dir = "/var/packages/helios/var/stream/run"
-client_user = "helios"
-
-[modules.stream.rtmp_ingest]
-# nginx's RTMP server on port 1935, for cameras that push RTMP (DSM's firewall: "Helios RTMP
-# ingest"); the hooks and statistics stay on loopback.
-enabled = false
-port = 1935
-hook_port = 1936
-stat_url = "http://127.0.0.1:1937/stat"
-TOML
-    cp -r "$WORK/tokens" "$STAGE/tokens"
-    diff -r "$WORK/tokens" "$STAGE/tokens" >/dev/null || die "the token copy in $STAGE differs"
-    echo "token, helios.toml and amazon-root-cas.pem written to $STAGE"
-elif [ "$TARGET" = board ]; then
     cat >"$STAGE/helios.toml" <<TOML
 # Written by provision-device.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ) for $THING ($ROLE).
 # LLD 1, section 3. The board's first boot installs this as /etc/helios/helios.toml.
@@ -616,12 +522,10 @@ Record:  $OUT
   $( $REGISTERED && echo "registered-device.json the record as registered (deviceId, no PIN)" || echo "pin                   the token's user PIN (0600) until the device is registered" )
   so-pin                the token's SO PIN (0600)
 $( [ "$TARGET" = board ] && echo "  console-password      the on-device console's password (0600): http://helios-$CONSOLE_NAME.local:8080/" )
-$( [ "$TARGET" = nas ] && echo "  console-password      the console's password (0600): http://<the NAS's address>:8080/" )
   certificate.pem, challenge-key.pub.pem, csr.pem, thing-name$( $TEST_CERT || echo ", certificate-arn")
 
 Next: $( $REGISTERED || echo "register the device (register-device.sh), then " )$( [ "$TARGET" = scanner ] && echo "put the drive back in
-the scanner and boot it; check with helios provision verify --bootstrap there." )$( [ "$TARGET" = board ] && echo "copy the stage to the
-board's card (prepare-board.sh does) and delete it." )$( [ "$TARGET" = nas ] && echo "install the stage on the
-NAS (prepare-nas.sh does) and delete it." )
+the scanner and boot it; check with helios provision verify --bootstrap there." || echo "copy the stage to the
+board's card (prepare-board.sh does) and delete it." )
 The working copy of the token on this computer is deleted on exit.
 DONE
