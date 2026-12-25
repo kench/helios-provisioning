@@ -5,7 +5,8 @@
 # comes back. This computer does the AWS and bootstrap service steps:
 #
 #   1. over SSH, checks the package is installed and the NAS isn't provisioned yet (or
-#      --replace), and reads its Ethernet MAC addresses (unless --mac is given);
+#      --replace), and reads its Ethernet ports and the MAC addresses DSM gave them (--mac
+#      replaces the addresses registered);
 #   2. makes the token's user PIN and SO PIN and a console password here, kept in the
 #      provisioning record (./provisioned/<thing>, 0700), and sends them over SSH's stdin to a
 #      tmpfs folder on the NAS;
@@ -115,7 +116,9 @@ echo "== Checking $NAS"
 facts=$(nas_ssh "$NAS" 'test -x /var/packages/helios/target/bin/helios || { echo no-package; exit 0; }
 /var/packages/helios/target/bin/helios provision device-key --help >/dev/null 2>&1 || echo old-helios
 test -e /var/packages/helios/etc/helios.toml && echo provisioned
-for f in /sys/class/net/eth*/address; do [ -r "$f" ] && echo "mac $(cat "$f")"; done
+for f in /sys/class/net/eth*/address; do
+    [ -r "$f" ] && echo "mac $(basename "$(dirname "$f")") $(cat "$f")"
+done
 exit 0') || die "can't reach $NAS over ssh"
 case $facts in
     *no-package*) die "the Helios package isn't installed on $NAS (Package Center > Manual Install)" ;;
@@ -124,19 +127,29 @@ esac
 if [[ $facts == *provisioned* ]] && ! $REPLACE; then
     die "$NAS is already provisioned (/var/packages/helios/etc/helios.toml); --replace replaces its identity"
 fi
+# The NAS's Ethernet ports and the addresses DSM gave them. Helios uses these addresses
+# (bootstrap.mac_addresses = "assigned"): the ports' Realtek chips report a placeholder as
+# permanent.
+PORTS=()
+FOUND_MACS=()
+while read -r word port mac; do
+    if [ "$word" = mac ] && [ "$mac" != 00:00:00:00:00:00 ]; then
+        [[ $port =~ ^eth[0-9]+$ ]] || die "unexpected interface name on $NAS: $port"
+        PORTS+=("$port")
+        FOUND_MACS+=("$mac")
+    fi
+done <<<"$facts"
+[ ${#PORTS[@]} -gt 0 ] || die "found no Ethernet ports with an address on $NAS"
 if [ ${#MACS[@]} -eq 0 ]; then
-    while read -r word mac; do
-        if [ "$word" = mac ] && [ "$mac" != 00:00:00:00:00:00 ]; then
-            MACS+=("$mac")
-        fi
-    done <<<"$facts"
-    [ ${#MACS[@]} -gt 0 ] || die "found no Ethernet MAC addresses on $NAS; give them with --mac"
+    MACS=("${FOUND_MACS[@]}")
 fi
 for mac in "${MACS[@]}"; do
     [[ $mac =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || die "not a MAC address: $mac"
 done
 [ ${#MACS[@]} -le 8 ] || die "at most 8 MAC addresses"
-echo "MAC addresses: ${MACS[*]}"
+echo "Ports: ${PORTS[*]}; MAC addresses: ${MACS[*]}"
+PORT_LIST=$(printf '"%s", ' "${PORTS[@]}")
+PORT_LIST="[${PORT_LIST%, }]"
 
 # The Amazon root CAs for AWS IoT and the bootstrap service: Debian's ca-certificates on Linux,
 # the system roots on macOS; checked against their SHA-256 fingerprints either way.
@@ -276,7 +289,10 @@ cat >"$WORK/in/helios.toml" <<TOML
 [bootstrap]
 url        = "$BOOTSTRAP_URL"
 ca         = "/var/packages/helios/etc/amazon-root-cas.pem"
-interfaces = "auto"
+# DSM sets each port's Synology address at boot; the Realtek chips report a placeholder as
+# permanent. So the ports are named and their assigned addresses used (Helios 0.25.0 and later).
+interfaces = $PORT_LIST
+mac_addresses = "assigned"
 challenge_key_label = "challenge-key"
 
 [device]
