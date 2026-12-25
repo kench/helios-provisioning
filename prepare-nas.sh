@@ -76,6 +76,7 @@ done
 [ -n "$NAS" ] || { usage >&2; die "--host is required"; }
 [[ $NAS =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+$ ]] || die "--host must be USER@ADDRESS: $NAS"
 nas_ssh() {
+    # shellcheck disable=SC2029 # the callers pass the NAS's commands, quoted for it
     ssh "${SSH_OPTIONS[@]}" "$NAS" "$@"
 }
 
