@@ -103,6 +103,7 @@ if [ "$step" = keygen ]; then
     chown helios:helios "$work"
     chmod 0700 "$work"
     printf '%s\n' "$work" >"$dir/work"
+    # shellcheck disable=SC2329 # run by the EXIT trap below
     cleanup() {
         status=$?
         if [ "$status" != 0 ]; then
@@ -151,6 +152,7 @@ fi
 # --- install -----------------------------------------------------------------------------------
 
 work_of
+# shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
     status=$?
     if [ "$status" != 0 ]; then
