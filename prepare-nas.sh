@@ -314,6 +314,13 @@ credentials_endpoint = "$CREDENTIALS_ENDPOINT"
 role_alias           = "$ROLE_ALIAS"
 root_ca              = "/var/packages/helios/etc/amazon-root-cas.pem"
 
+[modules.net]
+# The NAS's network interfaces in the net shadow (Helios 0.26.0 and later; an older Helios
+# ignores it). Read-only: DSM manages the network, so Wi-Fi commands are refused.
+enabled = true
+read_only = true
+exclude = ["veth*", "docker*"]
+
 [modules.ptz]
 # PTZ cameras on the LAN over VISCA over IP: presets and home, added through the Control API.
 enabled = true
