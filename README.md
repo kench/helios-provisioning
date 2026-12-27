@@ -12,10 +12,11 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | `update-device-token.sh` | Re-provisioning: the new token's PIN and challenge key on an existing record |
 | `provision-scanner.sh` | `provision-device.sh --target scanner`, for the scanner's USB drive |
 | `prepare-board.sh` | Puts a board's staged files on a flashed Armbian or Raspberry Pi OS SD card |
+| `prepare-board-ssh.sh` | Provisions a board that's already running (no one at it), over SSH |
 | `prepare-nas.sh` | Provisions a Synology NAS that runs the Helios package, over SSH; runs on macOS too |
 | `add-console.sh` | Adds the on-device console to a board that's already running, over SSH |
 | `add-storage-safety.sh` | Makes a running board's storage safer for power cuts, over SSH |
-| `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service; `helios-console-setup`; `helios-storage-setup` and `helios-apt-lists-check` |
+| `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service, `install-board.sh` (`prepare-board-ssh.sh`'s half on the board); `helios-console-setup`; `helios-storage-setup` and `helios-apt-lists-check` |
 | `nas/` | The NAS's runbook (`README.md`) and `install-nas.sh`, the NAS's half of `prepare-nas.sh` (runs there with sudo) |
 | `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
 | `keys/` | The public keys of the Helios APT repository's three suites (`prepare-board.sh` checks their fingerprints) |
@@ -194,6 +195,41 @@ stdin) into the staged `helios.toml`. At first boot `helios-console-setup` adds 
 helios-console suite (`console`, `signed-by` its own key, checked like the others), installs
 `avahi-daemon`, `libnss-mdns` and `helios-console` (unattended-upgrades covers that suite too),
 sets the hostname, and copies the helios package's DNS-SD file to `/etc/avahi/services/`.
+
+## A running board, over SSH (no one at it)
+
+For a Raspberry Pi 5 (or an Orange Pi with Armbian) that's already running Raspberry Pi OS or
+Armbian (Trixie, arm64) somewhere you can't get to: `prepare-board-ssh.sh` does what
+`prepare-board.sh` and the first boot do, over SSH. The board needs a user who can `sudo` and
+logs in with an SSH key, and no Helios yet. Check it first; `--check` creates nothing:
+
+```sh
+./prepare-board-ssh.sh --host <you>@<board> --console-name <short name> --check
+aws login                                   # as the helios-provisioner IAM user
+AWS_PROFILE=helios-provisioning ./prepare-board-ssh.sh --host <you>@<board> --console-name <short name> \
+    --helios ../helios/target/release/helios
+```
+
+1. Over SSH, without sudo, it checks the OS, that Helios isn't installed, that you're in the
+   `sudo` group and logged in with a key (`BatchMode`), and reads the board's built-in MAC
+   addresses (not USB or virtual adapters; `--mac` gives them instead).
+2. `provision-device.sh --target board` provisions the device here, as for an SD card: the
+   token in tmpfs, `helios.toml` with a new console password's hash, the record and the
+   registration.
+3. The stage (with the board's current `authorized_keys`, plus your ssh-agent ED25519 key or
+   `--ssh-key` if it's missing) and the `board/` scripts go over SSH's stdin to a tmpfs folder of
+   yours on the board, with their SHA-256 sums.
+4. `board/install-board.sh` runs there with `sudo` (your password on the board): it checks the
+   sums, installs everything where `prepare-board.sh` would put it on the card, shreds the
+   copy, and runs `helios-firstboot.service` with its log shown until it's done. If it fails (no
+   network to the APT repository, say), the service tries again every minute:
+   `ssh <you>@<board> journalctl -fu helios-firstboot`.
+
+What differs from an SD card: SSH turns key-only, but the keys already in `authorized_keys`
+stay, so nobody who logs in today is locked out; your password, the time zone and the network
+are left as they are, so the record has no `user-password`. The hostname becomes
+`helios-<name>`: keep reaching the board by its address. A board that already has Helios's
+identity is refused: re-provision it instead (below).
 
 ## Synology NAS (DS220+, DS1621+)
 
