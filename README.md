@@ -157,6 +157,12 @@ gpsd-clients, and the stream daemon and rtmp-ingest start if `helios.toml` enabl
 `[modules.gps]`. gpsd opens receivers its udev rules know by itself; for one behind a USB serial
 bridge they don't know (the owner's receiver is behind a Microchip MCP2221), pass its stable path
 to `prepare-board.sh` as `--gps-device /dev/serial/by-id/...`, and Helios asks gpsd to open it.
+The board's `helios.toml` also turns on the network position (`[modules.gps.network]`, LLD 18;
+Helios 0.31.0 and later) with Bluetooth: while there's no good GPS fix, at most every 15 minutes,
+Helios sends the fixed addresses and signals of the Wi-Fi access points and Bluetooth devices
+around the board (never a network's name) for the cloud to look up with BeaconDB. First boot
+installs `bluez` for `bluetoothctl`. A board provisioned before needs the two lines added to
+its `helios.toml` by hand (`enabled = true`, `bluetooth = true`) and Helios restarted.
 The board's `helios.toml` also enables `[modules.net]`. Its `[identity]` sets `token_copy = "tmpfs"`: SoftHSM runs on a
 copy of the token in `/run/helios/token`, and the master on disk is written only when Helios
 changes the token (LLD 1, section 4.12), since SoftHSM rewrites the token at every login and a

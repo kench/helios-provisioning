@@ -462,6 +462,14 @@ enabled = true
 enabled = true
 $( [ -n "$GPS_DEVICE" ] && echo "device = \"$GPS_DEVICE\"" || echo '# device = "/dev/serial/by-id/..."   # a receiver gpsd doesn'"'"'t find by itself' )
 
+[modules.gps.network]
+# The network position (LLD 18; Helios 0.31.0 and later): while there's no good GPS fix, at most
+# every 15 minutes, the Wi-Fi access points and Bluetooth devices around the board go to the cloud,
+# which looks the position up with BeaconDB. Fixed addresses and signals only, never a network's
+# name (owner, 2027-01-01: on for the Raspberry Pi and Orange Pi boards, with Bluetooth).
+enabled = true
+bluetooth = true
+
 [modules.web]
 # The Helios console on the local network, with no internet (LLD 13): http://helios-$CONSOLE_NAME.local:8080/
 # (the board's hostname is helios-$CONSOLE_NAME). Plain HTTP, private and link-local addresses only.
