@@ -65,8 +65,10 @@ apt-get update
 # the GStreamer encoders for adaptive bitrate (a profile's encoder = belacoder / ceracoder), and
 # iw to check the Wi-Fi adapter by hand (iw dev <if> scan). Helios itself doesn't use iw. gpsd
 # for the gps module (LLD 10), and gpsd-clients (gpspipe, gpsmon) to check a receiver by hand.
+# bluez for the network position's Bluetooth scan (LLD 18: bluetoothctl; Raspberry Pi OS has it,
+# a minimal Armbian may not).
 apt-get install -y helios helios-srtla-send unattended-upgrades nginx libnginx-mod-rtmp \
-    nftables helios-belacoder helios-ceracoder iw gpsd gpsd-clients "${board_packages[@]}"
+    nftables helios-belacoder helios-ceracoder iw gpsd gpsd-clients bluez "${board_packages[@]}"
 # gpsd reads without clients (-n: the first fix is ready sooner) and never writes to a receiver
 # (-b); it opens receivers its udev rules know by itself (USBAUTO), and Helios adds the one in
 # [modules.gps] device. Its socket is made again so the helios package's drop-in (SocketGroup=
