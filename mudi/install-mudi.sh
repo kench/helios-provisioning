@@ -86,6 +86,15 @@ stop_service() {
     done
 }
 
+# The init script makes /run if the router has none, and the helios user has to get into it, so not
+# with this script's umask. An earlier version of this script left one that only root could enter.
+start_service() {
+    if [ -d /run ] && [ ! -L /run ]; then
+        chmod 0755 /run
+    fi
+    (umask 022 && "$service" start)
+}
+
 # What the swap replaces is kept as *.replaced until the new identity runs. (Not tokens.old and
 # tokens.new: Helios itself falls back to those.)
 swapping=false
@@ -102,7 +111,7 @@ cleanup() {
             [ ! -e "$etc/$path.replaced" ] || mv "$etc/$path.replaced" "$etc/$path"
         done
         if [ -e "$etc/helios.toml" ]; then
-            "$service" start
+            start_service
             echo "install-mudi: put the router's earlier identity back" >&2
         else
             echo "install-mudi: took the new identity off again" >&2
@@ -156,15 +165,20 @@ sync
 
 echo "== Starting the service"
 "$service" enable
-"$service" start
+start_service
 # A config error stops Helios within a second or two, and a crash gives it a new process. Not
 # being registered yet does neither.
 sleep 5
 pid=$(cat "$child" 2>/dev/null || true)
 sleep 10
 if [ -z "$pid" ] || [ "$(cat "$child" 2>/dev/null)" != "$pid" ] || ! kill -0 "$pid"; then
-    tail -n 20 /var/log/helios/helios.log >&2 || true
-    fail "Helios didn't stay running; the end of its log is above"
+    if [ -s /var/log/helios/helios.log ]; then
+        tail -n 20 /var/log/helios/helios.log >&2
+    else
+        echo "Helios wrote no log; the system log says:" >&2
+        logread 2>/dev/null | grep -i helios | tail -n 20 >&2 || true
+    fi
+    fail "Helios didn't stay running; the end of the log is above"
 fi
 swapping=false
 rm -rf "$etc/token/tokens.replaced" "$etc/helios.toml.replaced" "$etc/amazon-root-cas.pem.replaced"
