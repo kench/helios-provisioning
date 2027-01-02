@@ -35,6 +35,9 @@ case $dir in /tmp/helios-mudi.??????) ;; *) fail "not a prepare-mudi.sh folder: 
 [ -d "$dir" ] || fail "no folder $dir"
 case $thing in t-*) ;; *) fail "not a thing name: $thing" ;; esac
 [ "$(id -u)" = 0 ] || fail "run as root"
+# tar, as root, gave the files the sending computer's user ID, and Helios only reads a PIN file
+# that root or its own user owns.
+chown -R root:root "$dir"
 
 helios=/usr/lib/helios/helios
 module=/usr/lib/helios/libsofthsm2.so

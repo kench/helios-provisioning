@@ -192,7 +192,7 @@ done
 i=0
 for n in 1 3; do
     fingerprint=$(openssl x509 -in "$WORK/amazon-root-ca-$n.pem" -noout -fingerprint -sha256 2>/dev/null \
-        | sed 's/^.*=//')
+        | sed 's/^.*=//') || true
     [ "$fingerprint" = "${ROOT_FINGERPRINTS[$i]}" ] \
         || die "no Amazon Root CA $n with the expected fingerprint on this computer"
     i=$((i + 1))
