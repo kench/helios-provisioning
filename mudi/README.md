@@ -32,7 +32,8 @@ real package, with macOS's versions of bash and LibreSSL, but with a stand-in fo
 
 ## 1. Install the package
 
-`scp` needs `-O`, since the router has no SFTP:
+The router has no `sftp-server`, so `scp` needs `-O` (its older protocol). If your `scp` is too old
+to know `-O`, leave it out: it uses that protocol anyway.
 
 ```sh
 scp -O helios_*_aarch64_cortex-a53.ipk root@192.168.8.1:/tmp/
