@@ -14,10 +14,12 @@ separate computer, never on the device. CC0-1.0 (`LICENSE`).
 | `prepare-board.sh` | Puts a board's staged files on a flashed Armbian or Raspberry Pi OS SD card |
 | `prepare-board-ssh.sh` | Provisions a board that's already running (no one at it), over SSH |
 | `prepare-nas.sh` | Provisions a Synology NAS that runs the Helios package, over SSH; runs on macOS too |
+| `prepare-mudi.sh` | Provisions a GL.iNet Mudi 7 router that runs the Helios package, over SSH; runs on macOS too |
 | `add-console.sh` | Adds the on-device console to a board that's already running, over SSH |
 | `add-storage-safety.sh` | Makes a running board's storage safer for power cuts, over SSH |
 | `board/` | The boards' first boot: `provisioning.sh`, `helios-firstboot` and its service, `install-board.sh` (`prepare-board-ssh.sh`'s half on the board); `helios-console-setup`; `helios-storage-setup` and `helios-apt-lists-check` |
 | `nas/` | The NAS's runbook (`README.md`) and `install-nas.sh`, the NAS's half of `prepare-nas.sh` (runs there with sudo) |
+| `mudi/` | The Mudi 7's runbook (`README.md`) and `install-mudi.sh`, the router's half of `prepare-mudi.sh` |
 | `scanner/` | The scanner's USB drive: `autorun.sh` (OverlayFS, SSH, NTP, Helios) and `save-token.sh` |
 | `keys/` | The public keys of the Helios APT repository's three suites (`prepare-board.sh` checks their fingerprints) |
 
@@ -254,6 +256,21 @@ AWS_PROFILE=helios-provisioning ./prepare-nas.sh --host <you>@<NAS> --console-na
 [`nas/README.md`](nas/README.md) is the whole procedure: what you need, installing the package
 and its package source, provisioning step by step, checking the device, keeping the record,
 changing the config afterwards, re-provisioning and retiring, and what to do when a step fails.
+
+## GL.iNet Mudi 7
+
+The router runs Helios as an OpenWrt package (helios's `dist/openwrt`, LLD 19) that reports its
+network interfaces and addresses, with the role `router`. It makes its own key, as a NAS does.
+`prepare-mudi.sh` runs on macOS (its own bash 3.2 and LibreSSL are enough) or Linux, and
+`mudi/install-mudi.sh` is its half on the router.
+
+```sh
+aws login                                   # as the helios-provisioner IAM user
+AWS_PROFILE=helios-provisioning ./prepare-mudi.sh --host root@192.168.8.1
+```
+
+[`mudi/README.md`](mudi/README.md) is the whole procedure. It hasn't been run on a real router
+yet.
 
 ## Adding the console to a running board
 
